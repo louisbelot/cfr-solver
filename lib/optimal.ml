@@ -474,15 +474,19 @@ let decide ?(eps = 1e-3) ?(every = 10) ?(limit = 100_000) ?predictive g tau =
   settle ~eps ~every ~limit (solver ?predictive g (Threshold tau)) tau
 
 let bisect ?(eps = 1e-3) ?(every = 10) ?(limit = 100_000) ?(warm = true)
-    ?predictive g =
+    ?(trace = ignore) ?predictive g =
   let shared = lazy (solver ?predictive g (Threshold g.lo)) in
   let step tau =
-    if warm then begin
-      let s = Lazy.force shared in
-      retarget s (Threshold tau);
-      settle ~eps ~every ~limit s tau
-    end
-    else decide ~eps ~every ~limit ?predictive g tau
+    let st =
+      if warm then begin
+        let s = Lazy.force shared in
+        retarget s (Threshold tau);
+        settle ~eps ~every ~limit s tau
+      end
+      else decide ~eps ~every ~limit ?predictive g tau
+    in
+    trace st;
+    st
   in
   let rec go lo hi best steps =
     if hi -. lo <= eps then (best, List.rev steps)
