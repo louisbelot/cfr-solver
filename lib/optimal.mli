@@ -10,8 +10,17 @@ val welfare : t -> float array -> float
 val values : t -> float array -> float array
 val gains : t -> float array -> float array
 val gain : t -> float array -> float
+val reach : t -> float array -> float array
+val conditional : t -> float array -> float
 
-type bounds = { lower : float; upper : float; welfare : float; gain : float }
+type bounds = {
+  lower : float;
+  upper : float;
+  welfare : float;
+  gain : float;
+  conditional : float;
+}
+
 type solver
 
 val solver : ?predictive:bool -> t -> mode -> solver
