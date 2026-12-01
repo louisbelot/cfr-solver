@@ -85,6 +85,25 @@ let bisect () =
   close ~eps:1e-9 "mediated welfare" w
     (Array.fold_left ( +. ) 0. (Multi_br.values med profile))
 
+let warm_cold () =
+  let _, plan, lp, g = Lazy.force three in
+  let eps = 1e-4 in
+  let v = optimum lp in
+  let relaxed =
+    optimum (Option.get (Efce_lp.solve ~exact:true ~slack:eps plan))
+  in
+  let run warm =
+    let best, steps = Optimal.bisect ~eps ~warm ~predictive:true g in
+    let w = Optimal.welfare g best.xi in
+    if w < v -. (2. *. eps) || w > relaxed +. 1e-9 then
+      Alcotest.failf "warm %b: welfare %g outside [%g, %g]" warm w
+        (v -. (2. *. eps))
+        relaxed;
+    List.fold_left (fun n (st : Optimal.step) -> n + st.iterations) 0 steps
+  in
+  let cold = run false and warm = run true in
+  if warm >= cold then Alcotest.failf "warm %d, cold %d iterations" warm cold
+
 let conditional () =
   let _, plan, lp, g = Lazy.force three in
   if Optimal.conditional g lp.x > 1e-9 then
@@ -272,6 +291,7 @@ let tests =
     Alcotest.test_case "certificates" `Quick certificates;
     Alcotest.test_case "sides" `Quick sides;
     Alcotest.test_case "bisect" `Quick bisect;
+    Alcotest.test_case "warm cold" `Quick warm_cold;
     Alcotest.test_case "conditional" `Quick conditional;
     Alcotest.test_case "penalty" `Quick penalty;
     Alcotest.test_case "pure plans" `Quick pure_plans;
