@@ -52,6 +52,7 @@ val bisect :
   ?every:int ->
   ?limit:int ->
   ?warm:bool ->
+  ?trace:(step -> unit) ->
   ?predictive:bool ->
   t ->
   step * step list
