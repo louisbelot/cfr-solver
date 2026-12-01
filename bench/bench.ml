@@ -175,7 +175,52 @@ let optimal name g iterations =
     (1000. *. elapsed /. n)
     (words /. n)
 
-let () =
+let mlp () =
+  List.iter
+    (fun (rows, sizes, steps) ->
+      let rng = Rng.make 1 in
+      let net = Mlp.create rng sizes in
+      let opt = Mlp.adam net in
+      let d = List.hd sizes and w = List.nth sizes (List.length sizes - 1) in
+      let random n = Array.init n (fun _ -> Rng.float rng -. 0.5) in
+      let x = Autodiff.const rows d (random (rows * d)) in
+      let target = random (rows * w)
+      and mask = Array.make (rows * w) 1.
+      and weight = Array.make rows 1. in
+      let tape = Autodiff.tape () in
+      let step () =
+        Autodiff.reset tape;
+        let out = Mlp.forward tape net x in
+        Autodiff.backward tape (Autodiff.mse tape out ~target ~mask ~weight);
+        Mlp.update opt net
+      in
+      step ();
+      let elapsed, words =
+        time (fun () ->
+            for _ = 1 to steps do
+              step ()
+            done)
+      in
+      let rec macs = function
+        | a :: (b :: _ as tl) -> (a * b) + macs tl
+        | _ -> 0
+      in
+      let n = float_of_int steps in
+      Printf.printf "%-6s %-14s %8.3f ms/step %6.2f Gflop/s %8.0f words/step\n"
+        "mlp"
+        (Printf.sprintf "%d %s" rows
+           (String.concat "x" (List.map string_of_int sizes)))
+        (1000. *. elapsed /. n)
+        (6. *. float_of_int (rows * macs sizes) *. n /. elapsed /. 1e9)
+        (words /. n))
+    [
+      (256, [ 30; 64; 64; 3 ], 2000);
+      (1024, [ 30; 128; 128; 3 ], 300);
+      (2048, [ 64; 256; 256; 256; 8 ], 20);
+    ]
+
+let all () =
+  mlp ();
   optimal "sheriff" (Sheriff.game Sheriff.baseline) 2000;
   optimal "ships"
     (Battleship.game
@@ -217,3 +262,6 @@ let () =
   List.iter
     (fun calls -> chunked (module Leduc) 8 calls 4_000_000)
     [ 1; 40; 400 ]
+
+let () =
+  if Array.length Sys.argv > 1 && Sys.argv.(1) = "mlp" then mlp () else all ()
