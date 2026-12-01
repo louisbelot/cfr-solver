@@ -85,6 +85,25 @@ let bisect () =
   close ~eps:1e-9 "mediated welfare" w
     (Array.fold_left ( +. ) 0. (Multi_br.values med profile))
 
+let conditional () =
+  let _, plan, lp, g = Lazy.force three in
+  if Optimal.conditional g lp.x > 1e-9 then
+    Alcotest.failf "lp plan conditional gain %g" (Optimal.conditional g lp.x);
+  let nf = Optimal.create ~concept:Nfcce plan in
+  let x = Optimal.uniform nf in
+  Array.iter (close "nfcce reach" 1.) (Optimal.reach nf x);
+  close "nfcce conditional"
+    (Float.max 0. (Optimal.gain nf x))
+    (Optimal.conditional nf x);
+  let x = Optimal.uniform g in
+  let c = Optimal.conditional g x and r = Optimal.reach g x in
+  Array.iteri
+    (fun t gt ->
+      if r.(t) < 0. || r.(t) > 1. +. 1e-12 then Alcotest.failf "reach %g" r.(t);
+      if gt > (c *. r.(t)) +. 1e-12 then
+        Alcotest.failf "trigger %d gain %g above %g * %g" t gt c r.(t))
+    (Optimal.gains g x)
+
 let penalty () =
   let _, _, lp, g = Lazy.force three in
   let run k =
@@ -253,6 +272,7 @@ let tests =
     Alcotest.test_case "certificates" `Quick certificates;
     Alcotest.test_case "sides" `Quick sides;
     Alcotest.test_case "bisect" `Quick bisect;
+    Alcotest.test_case "conditional" `Quick conditional;
     Alcotest.test_case "penalty" `Quick penalty;
     Alcotest.test_case "pure plans" `Quick pure_plans;
     Alcotest.test_case "coarse learned" `Quick coarse_learned;

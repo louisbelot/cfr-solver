@@ -17,6 +17,7 @@ type trigger = {
   dev_u : float array;
   obey_z : int array;
   obey_u : float array;
+  reach : int;
 }
 
 type t = {
@@ -137,6 +138,11 @@ let create ?(concept = Efce_lp.Efce) plan =
           dev_u = Array.map (fun (_, _, u) -> u) d;
           obey_z = Array.map fst o;
           obey_u = Array.map snd o;
+          reach =
+            (match concept with
+            | Efce -> get tree.owner.(Treeplex.infoset tp t) t (-1)
+            | Efcce -> get tree.owner.(t) tp.parent.(t) (-1)
+            | Nfcce -> get t (-1) (-1));
         })
   in
   let ws = List.map snd !welfare in
@@ -217,6 +223,18 @@ let gains g x =
   Array.map (fun tr -> gain_of tr x bufs) g.triggers
 
 let gain g x = Array.fold_left Float.max neg_infinity (gains g x)
+let reach g x = Array.map (fun tr -> x.(tr.reach)) g.triggers
+
+let worst_conditional g x gs =
+  let w = ref 0. in
+  Array.iteri
+    (fun t tr ->
+      let r = x.(tr.reach) in
+      if r > 0. then w := Float.max !w (gs.(t) /. r))
+    g.triggers;
+  !w
+
+let conditional g x = worst_conditional g x (gains g x)
 
 let gradient g mode lam ys coef d =
   Array.fill d 0 (Array.length d) 0.;
@@ -264,7 +282,13 @@ let realize sh y x =
     done
   done
 
-type bounds = { lower : float; upper : float; welfare : float; gain : float }
+type bounds = {
+  lower : float;
+  upper : float;
+  welfare : float;
+  gain : float;
+  conditional : float;
+}
 
 type solver = {
   game : t;
@@ -398,13 +422,21 @@ let bounds s =
   let d = Array.make (Xi.size s.game.xi) 0. in
   gradient s.game s.mode lam ytil (Array.make (Array.length ytil) 1.) d;
   let best, _ = Xi.best s.game.xi d in
-  let w = welfare s.game x and worst = gain s.game x in
+  let gs = gains s.game x in
+  let w = welfare s.game x
+  and worst = Array.fold_left Float.max neg_infinity gs in
   let lower =
     match s.mode with
     | Threshold tau -> Float.min (w -. tau) (-.worst)
     | Penalty k -> w -. (k *. Float.max 0. worst)
   in
-  { lower; upper = best +. constant s.mode lam; welfare = w; gain = worst }
+  {
+    lower;
+    upper = best +. constant s.mode lam;
+    welfare = w;
+    gain = worst;
+    conditional = worst_conditional s.game x gs;
+  }
 
 type step = {
   tau : float;
