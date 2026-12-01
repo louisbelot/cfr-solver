@@ -292,7 +292,7 @@ type bounds = {
 
 type solver = {
   game : t;
-  mode : mode;
+  mutable mode : mode;
   predictive : bool;
   med : Xi.learner;
   top : float array;
@@ -446,8 +446,14 @@ type step = {
   xi : float array;
 }
 
-let decide ?(eps = 1e-3) ?(every = 10) ?(limit = 100_000) ?predictive g tau =
-  let s = solver ?predictive g (Threshold tau) in
+let retarget s mode =
+  s.mode <- mode;
+  s.t <- 0;
+  List.iter
+    (fun a -> Array.fill a 0 (Array.length a) 0.)
+    (s.xbar :: s.lbar :: Array.to_list s.ybar)
+
+let settle ~eps ~every ~limit s tau =
   let rec go () =
     run s every;
     let b = bounds s in
@@ -464,11 +470,24 @@ let decide ?(eps = 1e-3) ?(every = 10) ?(limit = 100_000) ?predictive g tau =
   in
   go ()
 
-let bisect ?(eps = 1e-3) ?every ?limit ?predictive g =
+let decide ?(eps = 1e-3) ?(every = 10) ?(limit = 100_000) ?predictive g tau =
+  settle ~eps ~every ~limit (solver ?predictive g (Threshold tau)) tau
+
+let bisect ?(eps = 1e-3) ?(every = 10) ?(limit = 100_000) ?(warm = true)
+    ?predictive g =
+  let shared = lazy (solver ?predictive g (Threshold g.lo)) in
+  let step tau =
+    if warm then begin
+      let s = Lazy.force shared in
+      retarget s (Threshold tau);
+      settle ~eps ~every ~limit s tau
+    end
+    else decide ~eps ~every ~limit ?predictive g tau
+  in
   let rec go lo hi best steps =
     if hi -. lo <= eps then (best, List.rev steps)
     else
-      let st = decide ~eps ?every ?limit ?predictive g ((lo +. hi) /. 2.) in
+      let st = step ((lo +. hi) /. 2.) in
       match st.feasible with
       | Some true -> go st.tau hi (Some st) (st :: steps)
       | Some false | None -> go lo st.tau best (st :: steps)
@@ -477,5 +496,5 @@ let bisect ?(eps = 1e-3) ?every ?limit ?predictive g =
   match best with
   | Some st -> (st, steps)
   | None ->
-      let st = decide ~eps ?every ?limit ?predictive g g.lo in
+      let st = step g.lo in
       (st, steps @ [ st ])

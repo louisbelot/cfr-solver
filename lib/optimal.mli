@@ -51,6 +51,7 @@ val bisect :
   ?eps:float ->
   ?every:int ->
   ?limit:int ->
+  ?warm:bool ->
   ?predictive:bool ->
   t ->
   step * step list
