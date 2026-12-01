@@ -52,51 +52,106 @@ let zero_grad x = Array.fill x.g 0 (Array.length x.g) 0.
 let wants x = Array.length x.g > 0
 let record tape f = if tape.grad then tape.back <- f :: tape.back
 
+let axpy4 cv out bv m idx xs t =
+  let r0 = Array.unsafe_get idx t
+  and r1 = Array.unsafe_get idx (t + 1)
+  and r2 = Array.unsafe_get idx (t + 2)
+  and r3 = Array.unsafe_get idx (t + 3) in
+  let x0 = Array.unsafe_get xs t
+  and x1 = Array.unsafe_get xs (t + 1)
+  and x2 = Array.unsafe_get xs (t + 2)
+  and x3 = Array.unsafe_get xs (t + 3) in
+  for j = 0 to m - 1 do
+    Array.unsafe_set cv (out + j)
+      (Array.unsafe_get cv (out + j)
+      +. (x0 *. Array.unsafe_get bv (r0 + j))
+      +. (x1 *. Array.unsafe_get bv (r1 + j))
+      +. (x2 *. Array.unsafe_get bv (r2 + j))
+      +. (x3 *. Array.unsafe_get bv (r3 + j)))
+  done
+
+let axpy cv out bv m idx xs t =
+  let r = Array.unsafe_get idx t and x = Array.unsafe_get xs t in
+  for j = 0 to m - 1 do
+    Array.unsafe_set cv (out + j)
+      (Array.unsafe_get cv (out + j) +. (x *. Array.unsafe_get bv (r + j)))
+  done
+
+let accumulate cv out bv m idx xs cnt =
+  let q = ref 0 in
+  while !q + 3 < cnt do
+    axpy4 cv out bv m idx xs !q;
+    q := !q + 4
+  done;
+  for t = !q to cnt - 1 do
+    axpy cv out bv m idx xs t
+  done
+
+let dots4 ag at cg out bv m r =
+  let s0 = ref 0. and s1 = ref 0. and s2 = ref 0. and s3 = ref 0. in
+  for j = 0 to m - 1 do
+    let c = Array.unsafe_get cg (out + j) in
+    s0 := !s0 +. (c *. Array.unsafe_get bv (r + j));
+    s1 := !s1 +. (c *. Array.unsafe_get bv (r + m + j));
+    s2 := !s2 +. (c *. Array.unsafe_get bv (r + (2 * m) + j));
+    s3 := !s3 +. (c *. Array.unsafe_get bv (r + (3 * m) + j))
+  done;
+  Array.unsafe_set ag at (Array.unsafe_get ag at +. !s0);
+  Array.unsafe_set ag (at + 1) (Array.unsafe_get ag (at + 1) +. !s1);
+  Array.unsafe_set ag (at + 2) (Array.unsafe_get ag (at + 2) +. !s2);
+  Array.unsafe_set ag (at + 3) (Array.unsafe_get ag (at + 3) +. !s3)
+
+let dot ag at cg out bv m r =
+  let s = ref 0. in
+  for j = 0 to m - 1 do
+    s := !s +. (Array.unsafe_get cg (out + j) *. Array.unsafe_get bv (r + j))
+  done;
+  Array.unsafe_set ag at (Array.unsafe_get ag at +. !s)
+
 let matmul tape a b =
   if a.cols <> b.rows then invalid_arg "Autodiff.matmul: shapes";
   let n = a.rows and k = a.cols and m = b.cols in
   let c = node tape n m in
   let av = a.v and bv = b.v and cv = c.v in
+  let idx = Array.make (max n k) 0 and xs = Array.make (max n k) 0. in
   for i = 0 to n - 1 do
+    let cnt = ref 0 in
     for p = 0 to k - 1 do
       let x = Array.unsafe_get av ((i * k) + p) in
       if x <> 0. then begin
-        let row = p * m and out = i * m in
-        for j = 0 to m - 1 do
-          Array.unsafe_set cv (out + j)
-            (Array.unsafe_get cv (out + j)
-            +. (x *. Array.unsafe_get bv (row + j)))
-        done
+        Array.unsafe_set idx !cnt (p * m);
+        Array.unsafe_set xs !cnt x;
+        incr cnt
       end
-    done
+    done;
+    accumulate cv (i * m) bv m idx xs !cnt
   done;
   record tape (fun () ->
       let ag = a.g and bg = b.g and cg = c.g in
-      let da = wants a and db = wants b in
-      for i = 0 to n - 1 do
+      if wants a then
+        for i = 0 to n - 1 do
+          let q = ref 0 in
+          while !q + 3 < k do
+            dots4 ag ((i * k) + !q) cg (i * m) bv m (!q * m);
+            q := !q + 4
+          done;
+          for p = !q to k - 1 do
+            dot ag ((i * k) + p) cg (i * m) bv m (p * m)
+          done
+        done;
+      if wants b then
         for p = 0 to k - 1 do
-          let x = Array.unsafe_get av ((i * k) + p) in
-          let row = p * m and out = i * m in
-          if da then begin
-            let s = ref 0. in
-            for j = 0 to m - 1 do
-              s :=
-                !s
-                +. Array.unsafe_get cg (out + j)
-                   *. Array.unsafe_get bv (row + j)
-            done;
-            Array.unsafe_set ag
-              ((i * k) + p)
-              (Array.unsafe_get ag ((i * k) + p) +. !s)
-          end;
-          if db && x <> 0. then
-            for j = 0 to m - 1 do
-              Array.unsafe_set bg (row + j)
-                (Array.unsafe_get bg (row + j)
-                +. (x *. Array.unsafe_get cg (out + j)))
-            done
-        done
-      done);
+          let cnt = ref 0 in
+          for i = 0 to n - 1 do
+            let x = Array.unsafe_get av ((i * k) + p) in
+            if x <> 0. then begin
+              Array.unsafe_set idx !cnt (i * m);
+              Array.unsafe_set xs !cnt x;
+              incr cnt
+            end
+          done;
+          accumulate bg (p * m) cg m idx xs !cnt
+        done);
   c
 
 let add_bias tape x b =

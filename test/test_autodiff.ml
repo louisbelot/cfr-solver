@@ -80,8 +80,62 @@ let inference_records_nothing () =
   Alcotest.(check (array (float 0.))) "value" [| 4.; 6. |] y.v;
   Alcotest.(check int) "no grad buffer" 0 (Array.length y.g)
 
+let naive_matmul () =
+  let gen =
+    QCheck2.Gen.(
+      let* n = int_range 1 11 and* k = int_range 1 11 and* m = int_range 1 11 in
+      let entry = oneof [ return 0.; float_range (-1.) 1. ] in
+      let* a = array_size (return (n * k)) entry
+      and* b = array_size (return (k * m)) entry
+      and* g = array_size (return (n * m)) (float_range (-1.) 1.) in
+      return (n, k, m, a, b, g))
+  in
+  let prop (n, k, m, av, bv, gv) =
+    let a = Autodiff.param n k (Array.copy av)
+    and b = Autodiff.param k m (Array.copy bv) in
+    let tape = Autodiff.tape () in
+    let c = Autodiff.matmul tape a b in
+    let half = float_of_int n /. 2. in
+    let target = Array.mapi (fun i g -> c.v.(i) -. (g *. half)) gv in
+    Autodiff.backward tape
+      (Autodiff.mse tape c ~target
+         ~mask:(Array.make (n * m) 1.)
+         ~weight:(Array.make n 1.));
+    let near x y = Float.abs (x -. y) <= 1e-12 in
+    let ok = ref true in
+    for i = 0 to n - 1 do
+      for j = 0 to m - 1 do
+        let s = ref 0. in
+        for p = 0 to k - 1 do
+          s := !s +. (av.((i * k) + p) *. bv.((p * m) + j))
+        done;
+        ok := !ok && near c.v.((i * m) + j) !s
+      done;
+      for p = 0 to k - 1 do
+        let s = ref 0. in
+        for j = 0 to m - 1 do
+          s := !s +. (gv.((i * m) + j) *. bv.((p * m) + j))
+        done;
+        ok := !ok && near a.g.((i * k) + p) !s
+      done
+    done;
+    for p = 0 to k - 1 do
+      for j = 0 to m - 1 do
+        let s = ref 0. in
+        for i = 0 to n - 1 do
+          s := !s +. (av.((i * k) + p) *. gv.((i * m) + j))
+        done;
+        ok := !ok && near b.g.((p * m) + j) !s
+      done
+    done;
+    !ok
+  in
+  QCheck2.Test.check_exn
+    (QCheck2.Test.make ~count:300 ~name:"blocked matmul" gen prop)
+
 let tests =
   [
+    Alcotest.test_case "matmul against triple loop" `Quick naive_matmul;
     Alcotest.test_case "mse gradient" `Quick (gradcheck mse);
     Alcotest.test_case "cross-entropy gradient" `Quick (gradcheck xent);
     Alcotest.test_case "masked entries ignored" `Quick masked_entries_ignored;
