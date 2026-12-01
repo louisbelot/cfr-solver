@@ -1883,7 +1883,10 @@ a plan with welfare -0.002137 and largest gain 9.0e-05 (3,380 iterations,
 838 s), nearly peace, while the certificates only show that the exact
 optimum is below -0.039856. Uniform play is worth -0.75 there. Closing that
 gap would take an eps near 1e-6, which on the 2x2 board already needed half a
-million iterations.
+million iterations. Zhang et al. put the exact optimum at -0.375 (see
+below). Even with warm starts, the first step at eps = 1e-5 (threshold -0.5,
+feasible) had not finished after two hours: below the optimum the game value
+is exactly 0, so every feasible step has to converge all the way to eps.
 
 **Speed.** The 2x3 board has 3.9M relevant pairs and 62,328 triggers, and
 the solver as first written spent 620 ms per iteration there, most of it
@@ -1900,6 +1903,67 @@ same as before:
 | Sheriff, 10 items, 2 rounds | 3,717 | 0.48 ms | 0.14 ms | 244,082 to 16,841 |
 | Battleship 2x2, 3 shots | 35,241 | 3.54 ms | 1.08 ms | 1,688,416 to 124,705 |
 | Battleship 2x3, 3 shots | 3,893,341 | 620 ms | 229 ms | 109,033,644 to 10,040,449 |
+
+**Warm starts.** The bisection used to build a fresh solver for every
+threshold. Both certificates stay valid however the iterates were produced:
+the lower one evaluates the averaged plan itself, and the upper one is the
+best response to the deviators' averaged mix, which bounds the game value by
+weak duality. So `bisect` now keeps one solver for the whole search, and at
+each new threshold it keeps the regrets of the mediator and of every deviator
+and only clears the averages (`--cold` restores the old behaviour). The
+regrets from the previous threshold are a good start because consecutive
+thresholds differ by a halving step. Same eps (1e-5), back to back:
+
+| board | cold iterations | cold seconds | warm iterations | warm seconds |
+|-------|----------------:|-------------:|----------------:|-------------:|
+| 3x1, 2 shots | 26,110 | 1.3 | 7,980 | 0.4 |
+| 2x2, 2 shots | 38,930 | 19.1 | 4,850 | 2.2 |
+| 2x2, 3 shots | 161,050 | 280.6 | 32,420 | 56.6 |
+
+The brackets come out at least as tight: on 2x2 with three shots the warm run
+returns -0.703377 and certifies -0.703369, against -0.702807 and -0.702789
+cold. At eps = 1e-6 the warm run on that board takes 230,540 iterations and
+408 s (cold: 515,160 and 827 s) and lands at -0.703517 with the bound
+-0.703515. Going to 1e-7 does not work: steps start hitting the iteration cap
+and the result gets worse, so 1e-6 is the floor in double precision here.
+
+**Against the published optima.** Zhang, Farina, Celli and Sandholm
+(*Optimal correlated equilibria in general-sum extensive-form games*, 2022)
+solve Battleship exactly with their correlation DAG LP and list the optimal
+welfare in their Table 2 (one ship of length 1, game 2Bhwr is an h x w board
+with r shots each). Their 2B323 row has 191,916 terminals and 3,893,341
+relevant pairs, the same counts as the 2x3 board above. At eps = 1e-5:
+
+| game | concept | published | learned | certified bound | seconds |
+|------|---------|----------:|--------:|----------------:|--------:|
+| 2B222 | EFCE | -0.525 | -0.524425 | -0.524414 | 2.1 |
+| 2B222 | EFCCE | -0.525 | -0.524053 | -0.524040 | 3.6 |
+| 2B222 | NFCCE | 0.000 | 0.000000 | | 0.0 |
+| 2B322 | EFCE | -0.317 | -0.316420 | -0.316406 | 237.6 |
+
+"Learned" is the welfare of a plan whose largest trigger gain is at most 1e-5,
+so it can sit slightly above the exact optimum; "certified bound" comes from
+infeasibility certificates and is a hard upper bound on any exact
+equilibrium. Every bound is consistent with the published value (rounded to
+three decimals), and at eps = 1e-6 the 2B222 EFCE comes to -0.524965 with the
+bound -0.524963 in 3.0 s. The NFCCE row is 0 because a coarse equilibrium can
+commit both players to shooting where the other ship is not, before anyone
+sees a recommendation. The exact LP route is still far behind on these
+games: the float revised simplex alone did not finish 2B222 in ten minutes.
+
+**Relative slack, measured.** Each trigger's deviation gain is in joint
+probability units, so a trigger whose sequence is recommended with
+probability 1e-3 can hide a conditional gain of 0.1 behind an absolute slack
+of 1e-4, and with 504 triggers on 2B222 those slacks add up. `Optimal.reach`
+gives each trigger's recommendation probability and `conditional` the worst
+gain divided by it, which the command prints next to the absolute one. I
+also tried putting the slack inside the game, as eps times the trigger's
+reach on the obey side, so that the constraint becomes conditional. It was
+slower for the same accuracy on 2B222 (191 s for the bracket
+[-0.524353, -0.524170] against 20 s for [-0.524598, -0.524590] with plain
+eps = 1e-5, both cold): the margin of a rarely recommended trigger is eps
+times a tiny reach, and certifying it needs the duality gap to go below that.
+The relaxed game was dropped and only the diagnostic kept.
 
 ### Coarse correlation and sampled play
 
@@ -2675,6 +2739,52 @@ factor of 20. Ten Leduc iterations with 300 steps per network went from 17.2 s
 on one domain to 6.5 s on four, with nothing more to gain past that on this
 machine (16 logical cores). Results depend on the number of domains (each one draws its own rows),
 but not on timing.
+
+### Faster kernels and bigger batches
+
+Nearly all of a training step is the three matmuls of each layer (forward,
+input gradient, weight gradient), and ocamlopt does not vectorize, so the
+gains have to come from memory traffic and dependency chains. The forward
+pass gathers the nonzero entries of each input row (after a ReLU about half
+are zero) and adds four scaled weight rows per pass over the output row, so
+each output element is loaded and stored once per four multiply-adds instead
+of once per one. The weight gradient does the same with four rows of the
+output gradient, and the input gradient runs four dot products at once with
+separate accumulators, which breaks the chain of dependent additions. The
+first version passed the four multipliers to the inner function as
+arguments, and ocamlopt boxes float arguments of a function it does not
+inline: allocation went from 1,246 to 94,083 words per step. Loading them
+inside the kernel fixed that. `bench mlp`, one Adam step, old and new back
+to back:
+
+| batch | layers | before | after | Gflop/s after |
+|------:|--------|-------:|------:|--------------:|
+| 256 | 30x64x64x3 | 3.15 ms | 2.10 ms | 4.5 |
+| 1,024 | 30x128x128x3 | 36.8 ms | 22.9 ms | 5.5 |
+| 2,048 | 64x256x256x256x8 | 446 ms | 260 ms | 7.1 |
+
+Ten Leduc iterations of the run above went from 33.2 s to 24.6 s with the
+same exploitability to four digits.
+
+That made a run with the training budget of the SD-CFR and DREAM papers on
+Leduc (3,000 batches of 2,048 per network, 12 times the compute of the
+default) affordable:
+
+```
+$ cfr-solver deep -g leduc -n 100 -k 1000 --domains 12 --steps 3000 --batch 2048
+iteration  traversals     current      sd-cfr         net       exact     tabular  seconds
+       10       10000   9.585e-01   6.523e-01   5.361e-01   6.419e-01   1.255e-01    152.2
+       20       20000   1.306e+00   2.454e-01   2.676e-01   2.544e-01   9.681e-02    312.8
+       50       50000   8.862e-01   1.755e-01   1.895e-01   1.290e-01   6.262e-02    706.7
+      100      100000   1.396e+00   1.042e-01   1.139e-01   6.284e-02   3.911e-02   1338.5
+```
+
+At 100 iterations SD-CFR goes from 0.139 to 0.104 and the strategy network
+from 0.186 to 0.114. The exact-memory curve is the same as before (same
+memories, no network), so the cost of the function approximation drops from
+a factor of 2.2 to 1.7. The gap still widens from 20 iterations on, where
+the networks are as good as exact means. My guess is network capacity
+(64x64) rather than training steps, but I have not run that test yet.
 
 ## Tuning discounted CFR
 
@@ -3956,8 +4066,20 @@ terminals for six boards), Farina et al.'s 35,241 relevant pairs, placement
 masks counted by hand, the rule that only placements leaving room for the
 rest of the fleet are offered, a 1x1 game that ends at the first sinking,
 zero-sum payoffs at gamma = 1 and the four payoff pairs that can occur with
-two ships on a 2x2 board, and the paper's worked example: the exact LP must
-give (-1/9, -11/18) and the learned plan must land in its eps bracket.
+two ships on a 2x2 board, and the paper's worked example: the exact LP and
+the float revised simplex must give (-1/9, -11/18) and the learned plan must
+land in its eps bracket. On 2B222 the learned EFCE, EFCCE and NFCCE must be
+within 1e-3 of Zhang et al.'s Table 2 and no certified bound may fall below
+the published value. Warm and cold bisection must both land in the LP's eps
+bracket on three-item Sheriff, with the warm one using fewer iterations; the
+exact LP plan must have zero conditional gain, every NFCCE trigger must have
+reach 1, and every trigger's gain must be at most the worst conditional gain
+times its reach.
+
+The blocked matmul is checked against a plain triple loop (values and both
+gradients) on 300 random shapes from 1 to 11 in each dimension, with zeros
+mixed into both operands so the sparse gather and the leftover columns after
+each block of four are exercised.
 
 ## License
 
