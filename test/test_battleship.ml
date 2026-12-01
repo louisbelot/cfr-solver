@@ -134,6 +134,32 @@ let farina_example () =
   if Optimal.gain g best.xi > eps then
     Alcotest.failf "gain %g" (Optimal.gain g best.xi)
 
+let zhang_table () =
+  let plan = Efce_lp.plan (tree (config 2 2 2)) in
+  let eps = 1e-5 in
+  List.iter
+    (fun (name, concept, want) ->
+      let g = Optimal.create ~concept plan in
+      let best, steps = Optimal.bisect ~eps ~predictive:true g in
+      let w = Optimal.welfare g best.xi in
+      let cert =
+        List.fold_left
+          (fun acc (st : Optimal.step) ->
+            if st.feasible = Some false then Float.min acc st.tau else acc)
+          infinity steps
+      in
+      if Float.abs (w -. want) > 1e-3 then
+        Alcotest.failf "%s welfare %g, published %g" name w want;
+      if cert < want -. 5e-4 then
+        Alcotest.failf "%s certified bound %g below published %g" name cert want;
+      if Optimal.gain g best.xi > eps then
+        Alcotest.failf "%s gain %g" name (Optimal.gain g best.xi))
+    [
+      ("efce", Efce_lp.Efce, -0.525);
+      ("efcce", Efcce, -0.525);
+      ("nfcce", Nfcce, 0.);
+    ]
+
 let tests =
   [
     Alcotest.test_case "open spiel sizes" `Quick open_spiel;
@@ -145,4 +171,5 @@ let tests =
     Alcotest.test_case "outcomes" `Quick outcomes;
     Alcotest.test_case "repeats" `Quick repeats;
     Alcotest.test_case "farina example" `Quick farina_example;
+    Alcotest.test_case "zhang table" `Quick zhang_table;
   ]
