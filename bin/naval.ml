@@ -31,7 +31,23 @@ let sizes (t : Multi_tree.t) =
   in
   (seqs, infos, leaves t.root)
 
-let solve boards ships gamma repeat eps plain lp =
+let concepts =
+  [ ("efce", Efce_lp.Efce); ("efcce", Efce_lp.Efcce); ("nfcce", Efce_lp.Nfcce) ]
+
+let show_step (st : Optimal.step) =
+  Format.printf "    tau %.6f: %s after %d iterations, welfare %.6f, gain %s@."
+    st.tau
+    (match st.feasible with
+    | Some true -> "feasible"
+    | Some false -> "infeasible"
+    | None -> "undecided")
+    st.iterations st.bounds.welfare (sci st.bounds.gain)
+
+let solve boards ships gamma repeat concept eps plain cold steps lp =
+  let label =
+    String.uppercase_ascii
+      (fst (List.find (fun (_, c) -> c = concept) concepts))
+  in
   List.iter
     (fun (height, width, shots) ->
       let c =
@@ -49,7 +65,7 @@ let solve boards ships gamma repeat eps plain lp =
       let tree = Multi_tree.build (Battleship.game c) in
       let seqs, infos, leaves = sizes tree in
       let plan = Efce_lp.plan tree in
-      let g = Optimal.create plan in
+      let g = Optimal.create ~concept plan in
       Format.printf "%s, loss multiplier %g@." (Battleship.name c) gamma;
       Format.printf
         "  sequences %d / %d, infosets %d / %d, leaves %d, relevant pairs %d, \
@@ -64,17 +80,23 @@ let solve boards ships gamma repeat eps plain lp =
         (v.(0) +. v.(1))
         (sci (Optimal.gain g uniform));
       let t0 = Unix.gettimeofday () in
-      let best, steps = Optimal.bisect ~eps ~predictive:(not plain) g in
+      let best, steps =
+        Optimal.bisect ~eps ~warm:(not cold)
+          ~trace:(if steps then show_step else ignore)
+          ~predictive:(not plain) g
+      in
       let v = Optimal.values g best.xi in
       let iterations =
         List.fold_left (fun n (st : Optimal.step) -> n + st.iterations) 0 steps
       in
       Format.printf
-        "  learned SW-max EFCE: (%.6f, %.6f), welfare %.6f, max gain %s, %d \
-         games, %d iterations, %.1f s@."
-        v.(0) v.(1)
+        "  learned SW-max %s: (%.6f, %.6f), welfare %.6f, max gain %s, worst \
+         conditional gain %s, %d games, %d iterations, %.1f s@."
+        label v.(0) v.(1)
         (v.(0) +. v.(1))
-        (sci best.bounds.gain) (List.length steps) iterations
+        (sci best.bounds.gain)
+        (sci best.bounds.conditional)
+        (List.length steps) iterations
         (Unix.gettimeofday () -. t0);
       (match
          List.filter_map
@@ -84,7 +106,8 @@ let solve boards ships gamma repeat eps plain lp =
        with
       | [] -> ()
       | taus ->
-          Format.printf "  certified: no exact EFCE has welfare above %.6f@."
+          Format.printf "  certified: no exact %s has welfare above %.6f@."
+            label
             (List.fold_left Float.min infinity taus));
       let undecided =
         List.length
@@ -94,7 +117,7 @@ let solve boards ships gamma repeat eps plain lp =
         Format.printf "  %d bisection steps hit the iteration cap@." undecided;
       if lp then begin
         let t0 = Unix.gettimeofday () in
-        match Efce_lp.solve ~exact:true plan with
+        match Efce_lp.solve ~exact:true ~concept plan with
         | Some r ->
             Format.printf "  exact LP: (%.6f, %.6f), welfare %.6f, %.1f s@."
               r.values.(0) r.values.(1)
@@ -109,8 +132,9 @@ let cmds =
     Cmd.v
       (Cmd.info "battleship"
          ~doc:
-           "SW-max EFCE of the general-sum Battleship of Farina et al. (2019) \
-            by learning, with the game sizes and the uniform equilibrium.")
+           "SW-max EFCE, EFCCE or NFCCE of the general-sum Battleship of \
+            Farina et al. (2019) by learning, with the game sizes and the \
+            uniform equilibrium.")
       Term.(
         const solve
         $ Arg.(
@@ -126,6 +150,10 @@ let cmds =
             & info [ "gamma" ] ~docv:"G" ~doc:"Loss multiplier.")
         $ Arg.(value & flag & info [ "repeat" ] ~doc:"Allow repeated shots.")
         $ Arg.(
+            value
+            & opt (enum concepts) Efce_lp.Efce
+            & info [ "concept" ] ~docv:"C" ~doc:"One of efce, efcce, nfcce.")
+        $ Arg.(
             value & opt float 1e-4
             & info [ "eps" ] ~docv:"E"
                 ~doc:"Bisection width and incentive slack.")
@@ -133,5 +161,12 @@ let cmds =
             value & flag
             & info [ "plain" ]
                 ~doc:"Regret matching+ instead of the predictive variant.")
+        $ Arg.(
+            value & flag
+            & info [ "cold" ]
+                ~doc:"Restart the learners at every bisection step.")
+        $ Arg.(
+            value & flag
+            & info [ "steps" ] ~doc:"Print each bisection step as it ends.")
         $ Arg.(value & flag & info [ "lp" ] ~doc:"Also solve the exact LP."));
   ]
