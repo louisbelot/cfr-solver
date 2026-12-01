@@ -3474,3 +3474,121 @@ Results (predictive regret matching+, this machine):
 Next: an eps relative to how often a trigger is reached (or a sparse exact
 LP) so the 2x3 and 3x2 boards get a real optimum instead of a bracket, then
 Battleship with two ships.
+
+## 2026-12-01: warm bisection, published Battleship optima, faster matmul
+
+The plan was to make the optimal-EFCE bisection's slack relative to how often
+each trigger is reached, so the bigger Battleship boards would get a real
+optimum. Measured, that idea lost. What actually helped was keeping the
+learners alive between bisection steps, and with that the learner now matches
+the optimal welfare Zhang, Farina, Celli and Sandholm (2022) publish for
+Battleship. Second half of the day: blocked matmul kernels for the Deep CFR
+network and a paper-sized Leduc run.
+
+Built:
+
+- `Optimal`: every trigger knows the pair whose mass is the probability its
+  sequence is recommended (`(b, empty)` for EFCE, the parent sequence for
+  EFCCE, the root for NFCCE). `Optimal.reach`, `Optimal.conditional` (worst
+  gain divided by reach) and a `conditional` field in `bounds`.
+- Warm bisection: `bisect` keeps one solver, and at each threshold
+  `retarget` swaps the mode and clears the averages but keeps the regrets of
+  the mediator and the deviators. `~warm:false` restores a fresh solver per
+  step. `~trace` is called after every step.
+- `Efce_lp.solve` without `~exact` goes through `Lp.revised_float` (the
+  sparse float revised simplex) instead of the dense float tableau.
+- `cfr-solver battleship --concept efce|efcce|nfcce --cold --steps`, and the
+  worst conditional gain in its output.
+- Bench `mlp`: one Adam training step (forward, MSE, backward, update) on
+  three shapes, with Gflop/s counted on the dense matmuls.
+- `Autodiff.matmul`: forward gathers the nonzero entries of each input row
+  and adds four scaled rows of the weight matrix per pass over the output
+  row; the weight gradient does the same with four rows of the output
+  gradient per pass; the input gradient computes four dot products at once
+  with independent accumulators.
+
+Design notes:
+
+- Why warm starts are safe: the lower certificate evaluates the averaged
+  plan directly (welfare minus threshold, minus the largest trigger gain),
+  and the upper one is the value of the best response to the deviators'
+  averaged mix, which bounds the game value from above by weak duality.
+  Neither cares how the iterates were produced, so averages can be reset
+  while regrets carry over.
+- Where the time goes: for every threshold below the optimum the game value
+  is exactly 0 (triggers that are never recommended have gain 0), so every
+  feasible step must converge all the way to the eps tolerance. Infeasible
+  steps above the optimum are cheap. That is why the first step on 2x3 with
+  three shots (threshold -0.5, feasible) did not finish in over an hour at
+  eps = 1e-5.
+- Relative slack: putting eps times the trigger's reach on the obey side
+  makes the constraints conditional and keeps total slack bounded by roughly
+  eps times the depth instead of eps times the number of triggers. But the
+  certificate then needs the gap below eps times the smallest reach, which
+  is tiny. On 2B222 it took 191 s for the bracket [-0.524353, -0.524170]
+  against 20 s for [-0.524598, -0.524590] with plain eps = 1e-5 (both cold).
+  Dropped; the conditional gain stays as a diagnostic.
+- The 3x1 float LP "stall" noted on 2026-11-27 was not cycling. A trace
+  showed every pivot improving the objective, at about 125 pivots a second
+  on the dense tableau. The old zero-ratio stall test already uses the 1e-9
+  float tolerance, so I left it alone. The sparse revised simplex solves the
+  same LP in 5.9 s; 2B222 (11,049 pairs) still did not finish in ten minutes.
+- Boxed floats: the first version of the kernel passed the four
+  multipliers as function arguments, and ocamlopt boxes float arguments to a
+  function it does not inline: 94,083 minor words per step instead of 1,246.
+  Passing the index and value arrays and loading inside the kernel brought
+  it back to 2,794 (the extra is the two gather buffers per matmul).
+- ocamlopt does not vectorize, so the gains come from fewer loads and stores
+  of the output row (one per four multiply-adds) and from breaking the
+  dot-product dependency chain into four.
+
+Checks:
+
+- Zhang et al. Table 2 on 2B222: learned EFCE -0.524425 (bound -0.524414),
+  EFCCE -0.524053 (bound -0.524040), NFCCE 0, published -0.525, -0.525, 0.
+  2B322: -0.316420 with bound -0.316406, published -0.317. 2B323's
+  terminal and relevant-pair counts (191,916 and 3,893,341) equal our 2x3
+  board with three shots. The test asserts 2B222 within 1e-3 and that no
+  certified bound falls below the published value.
+- Warm and cold bisection both land in the exact LP's eps bracket on
+  three-item Sheriff, warm in fewer iterations.
+- Exact LP plan has zero conditional gain; NFCCE reach is 1 everywhere;
+  every trigger's gain is at most the worst conditional gain times its
+  reach.
+- Float LP on the 3x1 example gives -13/18.
+- Blocked matmul against a triple loop on 300 random shapes (1 to 11 per
+  dimension, zeros mixed in), values and both gradients to 1e-12. The
+  finite-difference gradient checks still pass.
+- Full suite: 540 tests.
+
+Results (this machine, other jobs running):
+
+| board, eps 1e-5 | cold iterations | cold s | warm iterations | warm s |
+|-----------------|----------------:|-------:|----------------:|-------:|
+| 3x1, 2 shots | 26,110 | 1.3 | 7,980 | 0.4 |
+| 2x2, 2 shots | 38,930 | 19.1 | 4,850 | 2.2 |
+| 2x2, 3 shots | 161,050 | 280.6 | 32,420 | 56.6 |
+
+At 1e-6 on 2x2 with three shots: 230,540 iterations and 408 s warm against
+515,160 and 827 s cold. At 1e-7 the steps hit the 200,000-iteration cap and
+the answer got worse, so 1e-6 is the practical floor.
+
+`bench mlp`, one Adam step, old and new binaries back to back: 256 x
+30x64x64x3 3.15 to 2.10 ms, 1,024 x 30x128x128x3 36.8 to 22.9 ms, 2,048 x
+64x256x256x256x8 446 to 260 ms (4.1 to 7.1 Gflop/s). Ten Deep CFR Leduc
+iterations: 33.2 to 24.6 s, same exploitability to four digits.
+
+Deep CFR on Leduc with the SD-CFR/DREAM training budget (3,000 batches of
+2,048, 12 times the default), 100 iterations of 1,000 traversals, 12
+domains, 1,338 s: SD-CFR 0.104 (was 0.139), strategy network 0.114 (was
+0.186), exact memories 0.063 (unchanged). The network's cost over exact
+means drops from 2.2x to 1.7x. At 20 iterations the networks match the
+exact means, so the remaining gap opens late, which suggests capacity.
+
+2B323 (2x3, three shots) at eps 1e-5 warm: the first bisection step had
+not finished after more than two hours, so no bracket today.
+
+Next: the correlation DAG LP from the same paper, so the published 2B323
+and 2B324 values can be checked exactly and the learner gets an exact
+oracle; a coarse-to-fine eps schedule on one warm solver for 2x3; wider
+Deep CFR networks to test the capacity guess.
