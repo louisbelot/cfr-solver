@@ -120,6 +120,8 @@ let farina_example () =
   let lp = Option.get (Efce_lp.solve ~exact:true plan) in
   close "player 1" (-1. /. 9.) lp.values.(0);
   close "player 2" (-11. /. 18.) lp.values.(1);
+  let fl = Option.get (Efce_lp.solve plan) in
+  close ~eps:1e-6 "float lp" (-13. /. 18.) (fl.values.(0) +. fl.values.(1));
   let eps = 1e-3 in
   let g = Optimal.create plan in
   let relaxed = Option.get (Efce_lp.solve ~exact:true ~slack:eps plan) in

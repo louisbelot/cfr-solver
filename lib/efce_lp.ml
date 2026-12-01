@@ -218,7 +218,9 @@ let solve ?(exact = false) ?objective ?slack ?concept p =
       match Lp.maximize ~vars objective rows with
       | Optimal { x; _ } -> Some (Array.map Rat.to_float x)
       | Infeasible | Unbounded -> None
-    else Option.map snd (Lp.bound_float ~vars objective rows)
+    else
+      let r = Lp.revised_float ~vars objective rows in
+      if r.status = Fsimplex.Optimal then Some (Array.sub r.x 0 vars) else None
   in
   Option.map
     (fun x ->
