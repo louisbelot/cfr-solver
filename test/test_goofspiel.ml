@@ -185,8 +185,11 @@ let lp_value () =
       let t = Sequence_form.build (Goofspiel.game c) in
       let sol = Sequence_form.solve t in
       Alcotest.check rat (Goofspiel.name c) Rat.zero sol.value;
+      let x, y = sol.plans in
       Alcotest.check rat "nash conv" Rat.zero
-        (Sequence_form.nash_conv t sol.strategy))
+        (Rat.add
+           (Sequence_form.best_response t Game.P0 y)
+           (Sequence_form.best_response t Game.P1 x)))
     [ config 3; config ~payoff:Points 3; config ~order:Random ~payoff:Points 3 ]
 
 let cfr_converges () =
