@@ -959,4 +959,5 @@ let () =
            ]
           @ Holdem.cmds @ Multiplayer.cmds @ Exact.cmds @ Auctions.cmds
           @ Markets.cmds @ Trading.cmds @ Exploit.cmds @ Pure.cmds @ Local.cmds
-          @ Deep.cmds @ Collusion.cmds @ Correlation.cmds @ Naval.cmds)))
+          @ Deep.cmds @ Collusion.cmds @ Correlation.cmds @ Naval.cmds
+          @ Dag.cmds)))
