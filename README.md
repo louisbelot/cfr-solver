@@ -1948,8 +1948,8 @@ equilibrium. Every bound is consistent with the published value (rounded to
 three decimals), and at eps = 1e-6 the 2B222 EFCE comes to -0.524965 with the
 bound -0.524963 in 3.0 s. The NFCCE row is 0 because a coarse equilibrium can
 commit both players to shooting where the other ship is not, before anyone
-sees a recommendation. The exact LP route is still far behind on these
-games: the float revised simplex alone did not finish 2B222 in ten minutes.
+sees a recommendation. The exact LP route was far behind on these games
+when this was written; the correlation DAG below now solves 2B222 exactly.
 
 **Relative slack, measured.** Each trigger's deviation gain is in joint
 probability units, so a trigger whose sequence is recommended with
@@ -1964,6 +1964,132 @@ slower for the same accuracy on 2B222 (191 s for the bracket
 eps = 1e-5, both cold): the margin of a rarely recommended trigger is eps
 times a tiny reach, and certifying it needs the duality gap to go below that.
 The relaxed game was dropped and only the diagnostic kept.
+
+### The correlation DAG
+
+The correlation-plan LP above is exact only for triangle-free games, which
+rules out private chance (Kuhn, Leduc) and anything with three players.
+Zhang, Farina, Celli and Sandholm (2022) give an LP that is exact for every
+timeable game, and `Corr_dag` implements it.
+
+**The augmented game.** Make the mediator a player. At every node where a
+player would act, the mediator moves first, at an information set that is
+the original one (so the mediator has imperfect recall: it does not remember
+its own earlier recommendations). For EFCE the acting player then sees the
+recommendation and either follows it or plays something else; if it
+deviates, the history records the trigger (infoset, recommended action) and
+from then on that player acts for itself while the mediator keeps
+recommending to the others. For EFCCE the player decides to deviate before
+seeing the recommendation, and for NFCCE all deviations happen in a
+pre-play round. Chance and terminal nodes copy over, with a dummy layer so
+that every original layer becomes two and the augmented game stays timeable.
+A mediator strategy is a correlated profile, and it is an equilibrium of the
+chosen kind exactly when obeying is a best response for every player.
+
+**The mediator's polytope.** Each player has perfect recall in the
+augmented game, so its best response against a fixed mediator is a small
+sequence-form LP, and its dual is linear in the mediator's strategy: one
+free value per player infoset, one row per action, and a root row saying
+that the best deviation is worth no more than obeying. The hard part is the
+mediator's own strategy set, the sequence form of an imperfect-recall
+player. The team belief DAG of Zhang, Farina and Sandholm (2022) represents
+it with flows. Its decision nodes are beliefs: sets of same-level nodes that
+the mediator can never tell apart later, found as connected components of a
+graph where two nodes are joined when some mediator infoset lies below both.
+At a belief the mediator picks one action for every infoset it touches (a
+prescription); the children of the chosen nodes are split into components
+again. The reach of a terminal is the flow into its leaf. The whole thing is
+one LP: flow conservation, the dual rows for every player, and welfare (or
+one player's payoff) as the objective.
+
+**Building it.** Two augmented nodes are connected if they share a mediator
+infoset below them, and below (h, tau) those are the original infosets under
+h not owned by the deviating player. So each node keeps the sorted list of
+mediator infosets in its subtree, and a union-find over an observation joins
+nodes that share an entry. Beliefs are interned by their sorted node arrays.
+The information complexity k of the paper (most distinct last infosets in a
+public state) comes from the same machinery run with every player's
+infosets.
+
+```
+cfr-solver dag 2B222
+cfr-solver dag 3K3 --player 0
+cfr-solver dag sheriff:3:1 --exact
+```
+
+**Checks.**
+
+| game | concept | reference | DAG LP | seconds |
+|------|---------|----------:|-------:|--------:|
+| Battleship 3x1, 2 shots | EFCE | -13/18 (paper's example) | -0.722222 | 0.7 |
+| Battleship 3x1, 2 shots | EFCCE | correlation-plan LP: -0.722222 | -0.722222 | 0.3 |
+| Sheriff, 3 items, 1 round | EFCE / EFCCE / NFCCE | 420/79, 95/12, 540/53 | 5.316456, 7.916667, 10.188679 | 0.0 |
+| 2B222 | NFCCE | 0.000 (Table 2) | 0.000000 | 0.3 |
+| 2B222 | EFCCE | -0.525 (Table 2) | -0.525000 | 14.0 |
+| 2B222 | EFCE | -0.525 (Table 2) | -0.525000 | 171.8 |
+| Kuhn, 2 players | all three, player 1's payoff | -1/18 | -0.055556 | 0.0 |
+
+- On triangle-free games the DAG LP and the correlation-plan LP agree
+  exactly for all three concepts (Battleship 3x1, Sheriff with three items
+  and one round, and one item with two rounds), including the paper's -13/18
+  example and Sheriff's 420/79, 95/12 and 540/53.
+- With private chance and three players there is no older LP to compare
+  with, so the tests build one from the definitions: a three-player
+  signalling game (chance tells player 1 a bit, player 2 sees player 1's
+  signal, player 3 sees nothing), every pure profile as a variable and one
+  constraint per trigger and pure continuation. The DAG optimum equals it for
+  each concept and for welfare and each player's payoff, twelve LPs in all.
+- On two-player Kuhn every concept gives player 1 exactly -1/18, the game
+  value, as it must in a zero-sum game.
+- k is 12 on three-player Kuhn with four ranks, as in the paper's Table 4.
+  On 2B222 I get 7 where Table 2 has 8, and I have not found which counting
+  convention differs.
+- The DAG sizes do not match the paper's |E^c| column (3K4 EFCE: 32,733
+  edges here, 249,508 there; 2B222 EFCE: 24,552 against 20,547), so the
+  checks above rest on the optima, not on sizes.
+
+**Where it stops.** The LP for 2B322 EFCE has 204,453 rows and 337,134
+columns, and Gurobi solves the paper's version in 5 s. The float revised
+simplex here is far from that, so the DAG currently checks and replaces the
+learned brackets only on the small boards.
+
+**A faster simplex for it.** The first 2B222 solves spent their time in the
+float revised simplex, so that got three changes:
+
+- The sparse LU kept its active submatrix in hash tables. It now uses flat
+  row and column arrays with count lists for Markowitz pivoting, and looks
+  at row singletons before searching columns. The factors and the eta file
+  are stored as parallel int and float arrays instead of arrays of tuples,
+  which ocamlopt boxes.
+- With the factorization cheaper, the eta file is allowed to grow to ten
+  times the factor size instead of three, so the basis is refactored about a
+  third as often.
+- `Lp.revised_float` and `Lp.maximize` take an optional crash basis. Without
+  one, phase 1 starts from all artificials and spends most of its pivots
+  pushing the root's unit of flow down the DAG one degenerate pivot at a
+  time. `Corr_dag` passes the basis of a pure mediator strategy (the first
+  prescription everywhere, one flow variable per conservation row) with
+  every deviator's best-response values bottom-up, so only the players'
+  root rows can be infeasible. `Lp` checks that the crash basis factors and
+  is primal feasible and otherwise falls back.
+
+Back to back on this machine, the commit before these changes against
+after them (same driver, float solve unless marked exact):
+
+| LP | before | after |
+|----|-------:|------:|
+| correlation plan, Battleship 3x1, float | 5.04 s | 1.68 s |
+| correlation plan, Battleship 3x1, exact | 5.81 s | 1.75 s |
+| correlation plan, Sheriff 3 items 2 rounds | 10.16 s | 2.22 s |
+| correlation plan, 2B222 | not done in 25 min | 449 s |
+
+And the DAG LP for 2B222 EFCCE (3,460 rows, 5,901 columns), measured along
+the way with the same driver: 119.5 s with the old LU (96.7 s of it in
+refactorization), 50.5 s with the array LU, 30.3 s with unboxed storage and
+the larger eta budget, 15.1 s with the crash basis (17,121 pivots down to
+9,902, most of the saved ones degenerate phase-1 pivots). The EFCE row of
+2B222 now takes 172 s through the DAG, against 449 s for the
+correlation-plan LP of the same game.
 
 ### Coarse correlation and sampled play
 
@@ -4075,6 +4201,19 @@ bracket on three-item Sheriff, with the warm one using fewer iterations; the
 exact LP plan must have zero conditional gain, every NFCCE trigger must have
 reach 1, and every trigger's gain must be at most the worst conditional gain
 times its reach.
+
+The correlation DAG LP is checked against the correlation-plan LP on three
+triangle-free games for all three concepts, against the paper's -13/18 and
+Sheriff's three fractions, and, where no older LP applies, against the
+definitional LP generalized to n players and chance: a three-player
+signalling game with a private coin, for each concept and each of four
+objectives. The tests also check EFCE <= EFCCE <= NFCCE optima on that game,
+-1/18 for player 1 of two-player Kuhn under every concept, information
+complexity 12 on three-player Kuhn with four ranks, and that a game with one
+infoset spread over two depths is rejected. The Goofspiel LP test now
+computes NashConv from the exact sequence-form plans; it used to round-trip
+them through float behaviour strategies and only came out exactly zero when
+the solver happened to return a vertex with dyadic probabilities.
 
 The blocked matmul is checked against a plain triple loop (values and both
 gradients) on 300 random shapes from 1 to 11 in each dimension, with zeros
