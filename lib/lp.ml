@@ -653,7 +653,26 @@ let sparse s b =
     start = s.start;
   }
 
-let float_basis s rows =
+let crash ~vars rows (p : Fsimplex.problem) hint =
+  let start = Array.copy p.start and slack = ref vars in
+  Array.iteri
+    (fun i r ->
+      (match hint.(i) with
+      | -2 when r.rel <> Eq -> start.(i) <- !slack
+      | j when j >= 0 && j < vars -> start.(i) <- j
+      | _ -> ());
+      if r.rel <> Eq then incr slack)
+    rows;
+  let ok =
+    match
+      Flu.factor p.m (Array.map (fun j -> Array.to_list p.columns.(j)) start)
+    with
+    | None -> false
+    | Some lu -> Array.for_all (fun x -> x >= -1e-9) (Flu.solve lu p.b)
+  in
+  if ok then { p with start } else p
+
+let float_basis ?hint ~vars s rows =
   let b =
     Array.mapi
       (fun i r ->
@@ -664,12 +683,16 @@ let float_basis s rows =
         Rat.to_float r.rhs +. shift)
       rows
   in
-  (Fsimplex.solve ~limit:(8 * (s.m + Array.length s.columns)) (sparse s b))
-    .basis
+  let p = sparse s b in
+  let p = match hint with Some h -> crash ~vars rows p h | None -> p in
+  (Fsimplex.solve ~limit:(8 * (s.m + Array.length s.columns)) p).basis
 
-let revised_float ?limit ~vars objective rows =
-  let s = standard ~vars objective (normalize rows) in
-  Fsimplex.solve ?limit (sparse s (Array.map Rat.to_float s.b))
+let revised_float ?limit ?hint ~vars objective rows =
+  let rows = normalize rows in
+  let s = standard ~vars objective rows in
+  let p = sparse s (Array.map Rat.to_float s.b) in
+  let p = match hint with Some h -> crash ~vars rows p h | None -> p in
+  Fsimplex.solve ?limit p
 
 let exact s ~vars basis =
   let t =
@@ -679,10 +702,10 @@ let exact s ~vars basis =
   in
   Revised.solve t ~vars
 
-let maximize ?(bland = false) ?(warm = true) ~vars objective rows =
+let maximize ?(bland = false) ?(warm = true) ?hint ~vars objective rows =
   let rows = normalize rows in
   let s = standard ~vars objective rows in
-  if warm then exact s ~vars (float_basis s rows)
+  if warm then exact s ~vars (float_basis ?hint ~vars s rows)
   else
     let t, first_art = E.setup ~vars rows in
     if E.phase1 t ~bland ~first_art then finish ~bland ~vars ~first_art s.cost t
