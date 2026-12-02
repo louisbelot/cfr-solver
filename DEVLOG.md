@@ -3592,3 +3592,74 @@ Next: the correlation DAG LP from the same paper, so the published 2B323
 and 2B324 values can be checked exactly and the learner gets an exact
 oracle; a coarse-to-fine eps schedule on one warm solver for 2x3; wider
 Deep CFR networks to test the capacity guess.
+
+## 2026-12-02: the correlation DAG and a faster float simplex
+
+Built the correlation DAG LP of Zhang, Farina, Celli and Sandholm
+(*Optimal correlated equilibria in general-sum extensive-form games*, EC
+2022 and MOR 2025) for optimal EFCE, EFCCE and NFCCE in any timeable game,
+including private chance and more than two players.
+
+- `Corr_dag.build` constructs the mediator-augmented game of their
+  Definition 3.1 for each concept (mediator nodes at the original infosets,
+  obey/deviate choices, triggers carried in the history, dummy layers so the
+  game stays timeable), then the team belief DAG of the mediator: beliefs are
+  connected components of same-level nodes that share a mediator infoset
+  below them, prescriptions pick one action per touched infoset. Each node
+  keeps the sorted mediator infosets in its subtree (for a node under a
+  trigger, only those not owned by the deviator), and a union-find over each
+  observation splits it.
+- The LP is flow conservation on the DAG plus, for every player, the dual of
+  its best response in the augmented game against obedient opponents. Edges
+  out of single-prescription beliefs are substituted when their inflow has at
+  most four terms. `complexity` computes the paper's information complexity.
+- `cfr-solver dag GAME` takes 2Bhwr, nKr or sheriff:ITEMS:ROUNDS.
+
+Results: Battleship 3x1 gives the paper's -13/18. Sheriff with three items
+gives 420/79, 95/12 and 540/53, the same as the correlation-plan LP, and the
+two LPs agree on every triangle-free test game. 2B222 gives Table 2's
+NFCCE 0 (0.3 s), EFCCE -0.525 (14.0 s) and EFCE -0.525 (171.8 s, 8,759 x
+12,756). Two-player Kuhn gives -1/18 under all three concepts. k = 12 on
+three-player Kuhn with four ranks, as in Table 4; on 2B222 I get 7 where
+Table 2 says 8, and the DAG sizes do not match their |E^c| column either, so
+the comparison is on optima only.
+
+Checks: a definitional LP (one variable per pure profile, one row per
+trigger and pure continuation), extended to n players and chance, on a
+three-player signalling game with a private coin: the DAG optimum equals it
+for all three concepts and four objectives. Optima are nested EFCE <= EFCCE
+<= NFCCE. Untimeable games are rejected.
+
+The float revised simplex was the bottleneck, so:
+
+- `Flu.factor` rewritten with array rows and columns, count lists for rows
+  and columns, row singletons first, and factors stored as parallel int and
+  float arrays. The eta file and the transposed constraint rows too.
+- Refactor when the eta file passes 10x the factor size instead of 3x.
+- `Lp.revised_float` and `Lp.maximize` take a crash basis (`?hint`), checked
+  for nonsingularity and primal feasibility before use. `Corr_dag` passes a
+  pure mediator flow with each deviator's best-response values, so only the
+  n root incentive rows can start infeasible.
+
+Profiling 2B222 EFCCE first: 96.7 of 119.5 s in refactorization, and
+14,882 of 17,121 pivots were degenerate phase-1 pivots. After the three
+changes: 15.1 s and 9,902 pivots. Old commit against new, back to back:
+correlation-plan LP on Battleship 3x1 5.04 to 1.68 s (exact 5.81 to 1.75),
+Sheriff 3 items 2 rounds 10.16 to 2.22 s, 2B222 from not finished in 25 min
+to 449 s.
+
+The Goofspiel LP test failed after the LU change: NashConv came out as
+1e-17 instead of 0. The solver was right; the test converted the exact plans
+to float behaviour strategies and back, which is only exact for dyadic
+probabilities, and the new LU returns a different optimal vertex. It now
+takes the best responses against the exact plans.
+
+Not done: 2B322 EFCE is a 204,453 x 337,134 LP, out of reach for this
+simplex. The 3K4 NFCCE LP with player 1's payoff as objective (4,918 x
+25,715) was still running after an hour, so Table 4 is not replicated yet.
+
+Next: make the DAG LP smaller and the simplex smarter on it (a dual simplex
+or bound flipping, presolve of the remaining flow rows), then Table 4's
+three-player Kuhn rows and 2B322; and the DAG polytope as the mediator's
+side of the learning approach, so the learned brackets and the exact LP use
+the same exact representation.
