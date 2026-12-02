@@ -27,6 +27,7 @@ module Approx : FIELD with type t = float
 val maximize :
   ?bland:bool ->
   ?warm:bool ->
+  ?hint:int array ->
   vars:int ->
   (int * Rat.t) list ->
   row list ->
@@ -48,7 +49,12 @@ val bound_float :
   (float * float array) option
 
 val revised_float :
-  ?limit:int -> vars:int -> (int * Rat.t) list -> row list -> Fsimplex.result
+  ?limit:int ->
+  ?hint:int array ->
+  vars:int ->
+  (int * Rat.t) list ->
+  row list ->
+  Fsimplex.result
 
 val resume :
   basis:int array -> vars:int -> (int * Rat.t) list -> row list -> result
