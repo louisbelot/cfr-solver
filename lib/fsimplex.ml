@@ -23,7 +23,7 @@ let pivot_tol = 1e-9
 let harris = 1e-9
 let eta_limit = 128
 
-type eta = { r : int; ar : float; rest : (int * float) array }
+type eta = { r : int; ar : float; idx : int array; vals : float array }
 
 type t = {
   p : problem;
@@ -34,7 +34,8 @@ type t = {
   mutable xb : float array;
   d : float array;
   w : float array;
-  rows : (int * float) array array;
+  rcols : int array array;
+  rvals : float array array;
   arow : float array;
   touched : int Dynarray.t;
   mutable fresh : bool;
@@ -51,7 +52,10 @@ let ftran t v =
       let vr = v.(e.r) /. e.ar in
       v.(e.r) <- vr;
       if vr <> 0. then
-        Array.iter (fun (i, a) -> v.(i) <- v.(i) -. (a *. vr)) e.rest)
+        for k = 0 to Array.length e.idx - 1 do
+          let i = e.idx.(k) in
+          v.(i) <- v.(i) -. (e.vals.(k) *. vr)
+        done)
     t.etas;
   v
 
@@ -59,10 +63,11 @@ let btran t c =
   let c = Array.copy c in
   for k = Dynarray.length t.etas - 1 downto 0 do
     let e = Dynarray.get t.etas k in
-    let s =
-      Array.fold_left (fun acc (i, a) -> acc -. (c.(i) *. a)) c.(e.r) e.rest
-    in
-    c.(e.r) <- s /. e.ar
+    let s = ref c.(e.r) in
+    for k = 0 to Array.length e.idx - 1 do
+      s := !s -. (c.(e.idx.(k)) *. e.vals.(k))
+    done;
+    c.(e.r) <- !s /. e.ar
   done;
   Flu.solve_t t.lu c
 
@@ -139,12 +144,14 @@ let unit t r =
 let row t rho f =
   Array.iteri
     (fun i ri ->
-      if Float.abs ri > Flu.drop then
-        Array.iter
-          (fun (j, a) ->
-            if t.arow.(j) = 0. then Dynarray.add_last t.touched j;
-            t.arow.(j) <- t.arow.(j) +. (ri *. a))
-          t.rows.(i))
+      if Float.abs ri > Flu.drop then begin
+        let js = t.rcols.(i) and vs = t.rvals.(i) in
+        for k = 0 to Array.length js - 1 do
+          let j = js.(k) in
+          if t.arow.(j) = 0. then Dynarray.add_last t.touched j;
+          t.arow.(j) <- t.arow.(j) +. (ri *. vs.(k))
+        done
+      end)
     rho;
   Dynarray.iter
     (fun j ->
@@ -187,19 +194,27 @@ let change t ~r ~q ~alpha ~theta cost rejected =
     swap t r q;
     match lu with
     | None ->
-        let rest = ref [] in
+        let idx = Dynarray.create () and vals = Dynarray.create () in
         Array.iteri
           (fun i a ->
-            if i <> r && Float.abs a > Flu.drop then rest := (i, a) :: !rest)
+            if i <> r && Float.abs a > Flu.drop then begin
+              Dynarray.add_last idx i;
+              Dynarray.add_last vals a
+            end)
           alpha;
-        let rest = Array.of_list !rest in
-        t.fill <- t.fill + Array.length rest;
-        Dynarray.add_last t.etas { r; ar = alpha.(r); rest }
+        t.fill <- t.fill + Dynarray.length idx;
+        Dynarray.add_last t.etas
+          {
+            r;
+            ar = alpha.(r);
+            idx = Dynarray.to_array idx;
+            vals = Dynarray.to_array vals;
+          }
     | Some lu ->
         t.lu <- lu;
         Dynarray.clear t.etas;
         t.fill <- 0;
-        t.budget <- 3 * (Flu.nonzeros lu + t.p.m);
+        t.budget <- 10 * (Flu.nonzeros lu + t.p.m);
         t.refactors <- t.refactors + 1;
         Hashtbl.reset rejected;
         refresh t cost)
@@ -244,7 +259,8 @@ let transpose p =
   for j = p.first_art - 1 downto 0 do
     Array.iter (fun (i, a) -> rows.(i) <- (j, a) :: rows.(i)) p.columns.(j)
   done;
-  Array.map Array.of_list rows
+  ( Array.map (fun l -> Array.of_list (List.map fst l)) rows,
+    Array.map (fun l -> Array.of_list (List.map snd l)) rows )
 
 let solve ?(limit = max_int) p =
   let n = Array.length p.columns in
@@ -257,6 +273,7 @@ let solve ?(limit = max_int) p =
   in
   let pos = Array.make n (-1) in
   Array.iteri (fun i j -> pos.(j) <- i) p.start;
+  let rcols, rvals = transpose p in
   let t =
     {
       p;
@@ -267,12 +284,13 @@ let solve ?(limit = max_int) p =
       xb = [||];
       d = Array.make p.first_art 0.;
       w = Array.make p.first_art 1.;
-      rows = transpose p;
+      rcols;
+      rvals;
       arow = Array.make p.first_art 0.;
       touched = Dynarray.create ();
       fresh = false;
       fill = 0;
-      budget = 3 * (Flu.nonzeros lu + p.m);
+      budget = 10 * (Flu.nonzeros lu + p.m);
       pivots = 0;
       refactors = 0;
     }
