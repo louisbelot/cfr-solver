@@ -557,7 +557,3 @@ let solve ?(exact = false) ?objective t =
 let size ?objective t =
   let vars, flows, _, rows, _, _ = problem ?objective t in
   (vars, flows, List.length rows)
-
-let program ?objective t =
-  let vars, _, goal, rows, hint, _ = problem ?objective t in
-  (vars, goal, rows, hint)
