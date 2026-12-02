@@ -3,8 +3,10 @@ type t = {
   prow : int array;
   pcol : int array;
   diag : float array;
-  upper : (int * float) array array;
-  lower : (int * float) array array;
+  ucol : int array array;
+  uval : float array array;
+  lrow : int array array;
+  lval : float array array;
 }
 
 let threshold = 0.1
@@ -14,77 +16,138 @@ let search = 4
 
 exception Singular
 
+type lists = { head : int array; next : int array; prev : int array }
+
+let lists n =
+  {
+    head = Array.make (n + 1) (-1);
+    next = Array.make n (-1);
+    prev = Array.make n (-1);
+  }
+
+let unlink l count j =
+  let p = l.prev.(j) and n = l.next.(j) in
+  if p >= 0 then l.next.(p) <- n else l.head.(count) <- n;
+  if n >= 0 then l.prev.(n) <- p
+
+let link l count j =
+  l.prev.(j) <- -1;
+  l.next.(j) <- l.head.(count);
+  if l.head.(count) >= 0 then l.prev.(l.head.(count)) <- j;
+  l.head.(count) <- j
+
 type work = {
-  rows : (int, float) Hashtbl.t array;
-  cols : (int, unit) Hashtbl.t array;
-  head : int array;
-  next : int array;
-  prev : int array;
-  count : int array;
+  rcol : int array array;
+  rval : float array array;
+  rlen : int array;
+  cidx : int array array;
+  clen : int array;
+  rows : lists;
+  cols : lists;
+  live : bool array;
+  spot : int array;
 }
 
-let unlink w j =
-  let p = w.prev.(j) and n = w.next.(j) in
-  if p >= 0 then w.next.(p) <- n else w.head.(w.count.(j)) <- n;
-  if n >= 0 then w.prev.(n) <- p
+let grow a len x =
+  if len < Array.length a then a
+  else
+    let b = Array.make (max 4 (2 * len)) x in
+    Array.blit a 0 b 0 len;
+    b
 
-let link w j c =
-  w.count.(j) <- c;
-  w.prev.(j) <- -1;
-  w.next.(j) <- w.head.(c);
-  if w.head.(c) >= 0 then w.prev.(w.head.(c)) <- j;
-  w.head.(c) <- j
+let row_count w i c =
+  unlink w.rows w.rlen.(i) i;
+  w.rlen.(i) <- c;
+  link w.rows c i
 
-let move w j c =
-  unlink w j;
-  link w j c
+let col_count w j c =
+  if w.live.(j) then unlink w.cols w.clen.(j) j;
+  w.clen.(j) <- c;
+  if w.live.(j) then link w.cols c j
 
-let set w i j v =
-  if Float.abs v < drop then (
-    if Hashtbl.mem w.rows.(i) j then (
-      Hashtbl.remove w.rows.(i) j;
-      Hashtbl.remove w.cols.(j) i;
-      move w j (w.count.(j) - 1)))
-  else (
-    if not (Hashtbl.mem w.rows.(i) j) then (
-      Hashtbl.replace w.cols.(j) i ();
-      move w j (w.count.(j) + 1));
-    Hashtbl.replace w.rows.(i) j v)
+let add w i j v =
+  let n = w.rlen.(i) in
+  w.rcol.(i) <- grow w.rcol.(i) n 0;
+  w.rval.(i) <- grow w.rval.(i) n 0.;
+  w.rcol.(i).(n) <- j;
+  w.rval.(i).(n) <- v;
+  row_count w i (n + 1);
+  let m = w.clen.(j) in
+  w.cidx.(j) <- grow w.cidx.(j) m 0;
+  w.cidx.(j).(m) <- i;
+  col_count w j (m + 1)
+
+let col_remove w j i =
+  let c = w.cidx.(j) and m = w.clen.(j) in
+  let k = ref 0 in
+  while c.(!k) <> i do
+    incr k
+  done;
+  c.(!k) <- c.(m - 1);
+  col_count w j (m - 1)
+
+let row_remove w i k =
+  let n = w.rlen.(i) in
+  w.rcol.(i).(k) <- w.rcol.(i).(n - 1);
+  w.rval.(i).(k) <- w.rval.(i).(n - 1);
+  row_count w i (n - 1)
+
+let find w i j =
+  let c = w.rcol.(i) in
+  let k = ref 0 in
+  while c.(!k) <> j do
+    incr k
+  done;
+  !k
+
+let entry w i j = w.rval.(i).(find w i j)
 
 let colmax w j =
-  Hashtbl.fold
-    (fun i () m -> Float.max m (Float.abs (Hashtbl.find w.rows.(i) j)))
-    w.cols.(j) 0.
-
-let consider w c j best cost seen =
-  let big = colmax w j in
-  if big < tiny then raise Singular;
-  let found = ref false in
-  Hashtbl.iter
-    (fun i () ->
-      if Float.abs (Hashtbl.find w.rows.(i) j) >= threshold *. big then (
-        found := true;
-        let k = (Hashtbl.length w.rows.(i) - 1) * (c - 1) in
-        if k < !cost then (
-          best := (i, j);
-          cost := k)))
-    w.cols.(j);
-  if !found then incr seen;
-  if !cost = 0 then raise Exit
+  let m = ref 0. in
+  for k = 0 to w.clen.(j) - 1 do
+    m := Float.max !m (Float.abs (entry w w.cidx.(j).(k) j))
+  done;
+  !m
 
 let choose n w =
-  if w.head.(0) >= 0 then raise Singular;
-  let best = ref (-1, -1) and cost = ref max_int and seen = ref 0 in
+  if w.cols.head.(0) >= 0 then raise Singular;
+  let best = ref (-1, -1) and cost = ref max_int in
   (try
+     let i = ref w.rows.head.(1) and tries = ref 0 in
+     while !i >= 0 && !tries < search do
+       let j = w.rcol.(!i).(0) in
+       if Float.abs w.rval.(!i).(0) >= threshold *. colmax w j then begin
+         best := (!i, j);
+         cost := 0;
+         raise Exit
+       end;
+       incr tries;
+       i := w.rows.next.(!i)
+     done;
+     let seen = ref 0 in
      for c = 1 to n do
        if !seen >= search || (!cost < max_int && !cost <= (c - 1) * (c - 1))
        then raise Exit;
-       let rec walk j =
-         if j >= 0 then (
-           consider w c j best cost seen;
-           walk w.next.(j))
-       in
-       walk w.head.(c)
+       let j = ref w.cols.head.(c) in
+       while !j >= 0 do
+         let big = colmax w !j in
+         if big < tiny then raise Singular;
+         let found = ref false in
+         for k = 0 to c - 1 do
+           let i = w.cidx.(!j).(k) in
+           if Float.abs (entry w i !j) >= threshold *. big then begin
+             found := true;
+             let m = (w.rlen.(i) - 1) * (c - 1) in
+             if m < !cost then begin
+               best := (i, !j);
+               cost := m
+             end
+           end
+         done;
+         if !found then incr seen;
+         if !cost = 0 then raise Exit;
+         j := w.cols.next.(!j)
+       done
      done
    with Exit -> ());
   if fst !best < 0 then raise Singular;
@@ -93,83 +156,116 @@ let choose n w =
 let factor n columns =
   let w =
     {
-      rows = Array.init n (fun _ -> Hashtbl.create 8);
-      cols = Array.init n (fun _ -> Hashtbl.create 8);
-      head = Array.make (n + 1) (-1);
-      next = Array.make n (-1);
-      prev = Array.make n (-1);
-      count = Array.make n 0;
+      rcol = Array.make n [||];
+      rval = Array.make n [||];
+      rlen = Array.make n 0;
+      cidx = Array.make n [||];
+      clen = Array.make n 0;
+      rows = lists n;
+      cols = lists n;
+      live = Array.make n true;
+      spot = Array.make n (-1);
     }
   in
-  Array.iteri (fun j _ -> link w j 0) columns;
+  for i = 0 to n - 1 do
+    link w.rows 0 i;
+    link w.cols 0 i
+  done;
+  let acc = Array.make n 0. in
   Array.iteri
     (fun j col ->
+      List.iter (fun (i, v) -> acc.(i) <- acc.(i) +. v) col;
       List.iter
-        (fun (i, v) ->
-          set w i j
-            (v +. Option.value (Hashtbl.find_opt w.rows.(i) j) ~default:0.))
+        (fun (i, _) ->
+          if acc.(i) <> 0. then begin
+            if Float.abs acc.(i) >= drop then add w i j acc.(i);
+            acc.(i) <- 0.
+          end)
         col)
     columns;
   let prow = Array.make n 0 and pcol = Array.make n 0 in
   let diag = Array.make n 0. in
-  let upper = Array.make n [||] and lower = Array.make n [||] in
+  let ucol = Array.make n [||] and uval = Array.make n [||] in
+  let lrow = Array.make n [||] and lval = Array.make n [||] in
   try
     for k = 0 to n - 1 do
       let i, j = choose n w in
-      let p = Hashtbl.find w.rows.(i) j in
+      let len = w.rlen.(i) in
+      let p = entry w i j in
       let row =
-        Hashtbl.fold
-          (fun c v acc -> if c = j then acc else (c, v) :: acc)
-          w.rows.(i) []
+        Array.init len (fun a -> (w.rcol.(i).(a), w.rval.(i).(a)))
+        |> Array.to_list
+        |> List.filter (fun (c, _) -> c <> j)
+        |> Array.of_list
       in
       let others =
-        Hashtbl.fold
-          (fun r () acc -> if r = i then acc else r :: acc)
-          w.cols.(j) []
+        Array.to_list (Array.sub w.cidx.(j) 0 w.clen.(j))
+        |> List.filter (fun r -> r <> i)
       in
-      List.iter (fun (c, _) -> set w i c 0.) row;
-      set w i j 0.;
+      Array.iter (fun (c, _) -> col_remove w c i) row;
+      unlink w.cols w.clen.(j) j;
+      w.live.(j) <- false;
+      unlink w.rows len i;
+      w.rlen.(i) <- 0;
       let mults =
         List.map
           (fun r ->
-            let l = Hashtbl.find w.rows.(r) j /. p in
-            set w r j 0.;
-            List.iter
+            let l = entry w r j /. p in
+            row_remove w r (find w r j);
+            for a = 0 to w.rlen.(r) - 1 do
+              w.spot.(w.rcol.(r).(a)) <- a
+            done;
+            Array.iter
               (fun (c, v) ->
-                let old =
-                  Option.value (Hashtbl.find_opt w.rows.(r) c) ~default:0.
-                in
-                set w r c (old -. (l *. v)))
+                let a = w.spot.(c) in
+                if a >= 0 then w.rval.(r).(a) <- w.rval.(r).(a) -. (l *. v)
+                else add w r c (-.l *. v))
               row;
+            for a = 0 to w.rlen.(r) - 1 do
+              w.spot.(w.rcol.(r).(a)) <- -1
+            done;
+            let a = ref 0 in
+            while !a < w.rlen.(r) do
+              if Float.abs w.rval.(r).(!a) < drop then begin
+                col_remove w w.rcol.(r).(!a) r;
+                row_remove w r !a
+              end
+              else incr a
+            done;
             (r, l))
           others
       in
-      unlink w j;
       prow.(k) <- i;
       pcol.(k) <- j;
       diag.(k) <- p;
-      upper.(k) <- Array.of_list row;
-      lower.(k) <- Array.of_list mults
+      ucol.(k) <- Array.map fst row;
+      uval.(k) <- Array.map snd row;
+      lrow.(k) <- Array.of_list (List.map fst mults);
+      lval.(k) <- Array.of_list (List.map snd mults)
     done;
-    Some { n; prow; pcol; diag; upper; lower }
+    Some { n; prow; pcol; diag; ucol; uval; lrow; lval }
   with Singular -> None
 
 let solve t b =
   let w = Array.copy b in
   for k = 0 to t.n - 1 do
     let v = w.(t.prow.(k)) in
-    if v <> 0. then
-      Array.iter (fun (r, l) -> w.(r) <- w.(r) -. (l *. v)) t.lower.(k)
+    if v <> 0. then begin
+      let rs = t.lrow.(k) and ls = t.lval.(k) in
+      for a = 0 to Array.length rs - 1 do
+        let r = rs.(a) in
+        w.(r) <- w.(r) -. (ls.(a) *. v)
+      done
+    end
   done;
   let x = Array.make t.n 0. in
   for k = t.n - 1 downto 0 do
-    let s =
-      Array.fold_left
-        (fun acc (c, u) -> acc -. (u *. x.(c)))
-        w.(t.prow.(k))
-        t.upper.(k)
-    in
-    x.(t.pcol.(k)) <- s /. t.diag.(k)
+    let cs = t.ucol.(k) and us = t.uval.(k) in
+    let s = ref w.(t.prow.(k)) in
+    for a = 0 to Array.length cs - 1 do
+      s := !s -. (us.(a) *. x.(cs.(a)))
+    done;
+    x.(t.pcol.(k)) <- !s /. t.diag.(k)
   done;
   x
 
@@ -179,17 +275,26 @@ let solve_t t c =
     let j = t.pcol.(k) in
     let z = (c.(j) -. acc.(j)) /. t.diag.(k) in
     y.(t.prow.(k)) <- z;
-    if z <> 0. then
-      Array.iter (fun (c, u) -> acc.(c) <- acc.(c) +. (u *. z)) t.upper.(k)
+    if z <> 0. then begin
+      let cs = t.ucol.(k) and us = t.uval.(k) in
+      for a = 0 to Array.length cs - 1 do
+        let c = cs.(a) in
+        acc.(c) <- acc.(c) +. (us.(a) *. z)
+      done
+    end
   done;
   for k = t.n - 1 downto 0 do
     let p = t.prow.(k) in
-    Array.iter
-      (fun (r, l) -> if y.(r) <> 0. then y.(p) <- y.(p) -. (l *. y.(r)))
-      t.lower.(k)
+    let rs = t.lrow.(k) and ls = t.lval.(k) in
+    let s = ref y.(p) in
+    for a = 0 to Array.length rs - 1 do
+      let r = rs.(a) in
+      if y.(r) <> 0. then s := !s -. (ls.(a) *. y.(r))
+    done;
+    y.(p) <- !s
   done;
   y
 
 let nonzeros t =
-  Array.fold_left (fun a u -> a + Array.length u) t.n t.upper
-  + Array.fold_left (fun a l -> a + Array.length l) 0 t.lower
+  Array.fold_left (fun a u -> a + Array.length u) t.n t.ucol
+  + Array.fold_left (fun a l -> a + Array.length l) 0 t.lrow
