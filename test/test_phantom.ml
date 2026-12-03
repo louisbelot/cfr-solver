@@ -135,6 +135,17 @@ let equilibrium () =
   and v1 = Phantom.best_response small pi 1 in
   if v0 < -.v1 -. 1e-12 then Alcotest.fail "best responses below the value"
 
+let mccfr_converges sampling () =
+  let b = Phantom.grid ~rows:2 ~cols:3 ~k:3 in
+  let t = Phantom_mccfr.create ~seed:7 b sampling in
+  let start = Phantom.exploitability b (Phantom_mccfr.average t) in
+  Phantom_mccfr.run t 20_000;
+  let e = Phantom.exploitability b (Phantom_mccfr.average t) in
+  if not (e < start /. 10.) then
+    Alcotest.failf "%s: exploitability %g from %g"
+      (Phantom_mccfr.sampling_name sampling)
+      e start
+
 let tests =
   [
     Alcotest.test_case "line masks" `Quick lines;
@@ -146,4 +157,8 @@ let tests =
     Alcotest.test_case "best response matches" `Quick best_response_matches;
     Alcotest.test_case "parallel best response" `Quick parallel_matches;
     Alcotest.test_case "dcfr equilibrium" `Quick equilibrium;
+    Alcotest.test_case "outcome sampling" `Quick
+      (mccfr_converges (Phantom_mccfr.Outcome { epsilon = 0.6 }));
+    Alcotest.test_case "external sampling" `Quick
+      (mccfr_converges Phantom_mccfr.External);
   ]
