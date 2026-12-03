@@ -3663,3 +3663,96 @@ or bound flipping, presolve of the remaining flow rows), then Table 4's
 three-player Kuhn rows and 2B322; and the DAG polytope as the mediator's
 side of the learning approach, so the learned brackets and the exact LP use
 the same exact representation.
+
+## 2026-12-03: phantom tic-tac-toe
+
+Phantom tic-tac-toe on any board up to nine cells (`Phantom.grid ~rows
+~cols ~k`), with the classical rules (a move into a hidden enemy mark fails,
+the player learns the cell and moves again, the opponent is told nothing) and
+OpenSpiel's abrupt rules (`Phantom.abrupt`: a failed move passes the turn).
+
+- State is relative to the mover (own marks, their marks, what each side
+  knows, each side's attempt sequence) so `play` has one code path. An
+  infoset key is the mover's attempt sequence in base 2n + 1 (digit 2c + 1
+  for a success on c, 2c + 2 for a failure) times two plus the player.
+- `Phantom.histories`: memoized count over (marks, marks, known, known).
+- `Phantom.index`: one player's information sets by a search over its own
+  attempts, carrying the set of opponent states still consistent with them.
+  Under classical rules the opponent's mark set is the whole state (the
+  order it placed them never matters again). Under abrupt rules an opponent
+  turn can also be a failure, which needs an own mark the opponent has not
+  found yet, so the state is (marks, known) packed in one int. The index
+  gives every infoset a dense id and child ids per (cell, outcome).
+- `Phantom.game` exposes small boards as a `Game.S`, so the existing tree
+  builder, CFR and best response run on them.
+- `Phantom_mccfr`: outcome sampling (epsilon 0.6, stochastically weighted
+  averages) and external sampling over integer keys, flat regret and sum
+  arrays behind a key-to-offset table.
+- `Phantom.best_response`: a search over the responder's own sequences with
+  a frontier of (opponent infoset id, opponent marks, opponent reach). After
+  any responder action its next infoset is the same for every world, so the
+  frontier splits on hit or miss and the opponent's turn expands it through
+  the policy. Each history is touched once. The first version kept frontiers
+  as lists of records and hashed every policy lookup; it had not finished the
+  first player after ten minutes on 16 domains. Dense ids from the index
+  (array lookups, new arrays per action) took 369 s and 52 s for the two
+  players against uniform. Per-depth reusable buffers, so the loop no longer
+  allocates and OCaml 5's stop-the-world minor collections stop firing, took
+  31.7 s and 26.6 s.
+- `Phantom.abstract`: the four imperfect-recall abstractions of Lanctot et
+  al. (2012) as maps on infoset keys. FOSF sorts the failures inside each
+  turn, FOI keeps the failure and success sequences apart, FOS keeps the
+  failure order and the set of successes, FOE keeps only the view. MCCFR
+  trains on the abstract keys; the best response still plays the full game.
+
+Sizes, 3x3 classical: 19,934,533,171 histories (9,829,101,024 terminal),
+3,683,314 + 2,307,355 infosets, 6,384,801 + 5,772,465 infoset-action pairs.
+Abrupt: 27,115,470,835 histories (13,578,403,440 terminal), 14,482,810 +
+8,827,459 infosets, 21,802,017 + 20,608,065 pairs. The MIT 6.S890 phantom
+tic-tac-toe handout (abrupt rules) says "approximately 27 billion" game
+states.
+
+Against Lanctot et al. (2012), Table 1: they have 11,695,314 pairs, I have
+12,157,266 (3.9% more). FOE 47,818 against 47,946, FOI 1,147,530 against
+1,180,938, but FOSF 9,347,010 against 6,664,770 and FOS 1,484,168 against
+175,136. Their FOS is larger than their FOI, which cannot happen if FOS
+forgets more than FOI, so their FOS remembers something my reading drops.
+The rules text matches theirs word for word in substance. I left the
+implementation at the stated rules.
+
+Checks: on 1x5-3, 2x3-2, 2x3-3 and 2x2-2, classical and abrupt, the belief
+counts equal the infoset and pair counts of `Tree.build`, and the history and
+terminal counts equal `Game_check`, which also checks perfect recall. The
+phantom best response equals `Best_response.nash_conv` to 1e-9 on the same
+eight boards, for uniform and for a 20-iteration DCFR profile. Parallel and
+serial best responses agree on 3x3-2. DCFR on 2x3-2 reaches NashConv below
+1e-3. Both samplers, and outcome sampling on FOSF, cut 2x3-3 exploitability
+by 10x in 20,000 iterations. The 3x3 abstract sizes are pinned to a second,
+separately written belief search.
+
+Results on 3x3 classical, exact exploitability (uniform: 0.7887):
+
+| | iterations | nodes | infosets | train s | exploitability |
+|---|---:|---:|---:|---:|---:|
+| OS | 10,000,000 | 163,572,370 | 1,162,248 | 48.9 | 0.0651 |
+| OS | 60,000,000 | 982,968,332 | 1,867,107 | 297.0 | 0.0152 |
+| ES | 1,000 | 130,337,890 | 3,413,220 | 42.7 | 0.0857 |
+| ES | 10,000 | 1,277,297,813 | 3,638,235 | 409.8 | 0.0221 |
+
+Abstractions, OS for 3x10^7 iterations each, full-game exploitability:
+perfect recall 0.0325 (1,606,059 infosets stored), FOSF 0.0333 (987,147), FOI
+0.0504 (354,370), FOS 0.0405 (50,100), FOE 0.0551 (12,191). At 10^6 the
+order is reversed (FOE 0.130, perfect 0.212): fewer tables learn faster, then
+the abstractions that are not well-formed stall and FOE turns back up. FOSF
+stays with perfect recall throughout, as the well-formedness bound says.
+
+Abrupt 3x3, OS: uniform 0.6193; 0.1808 after 10^6 iterations, 0.0850 after
+10^7, 0.0417 after 3x10^7 (2,043,072 infosets stored). The abrupt best
+response takes 80 to 110 s per player with another experiment running.
+
+The full suite (562 tests) passes in 280 s.
+
+Next: the size gap with Lanctot et al. (their code, or the FOS definition
+that makes FOS bigger than FOI), CFR+ style regret floors and linear
+averaging for outcome sampling on the full game, and depth-limited search on
+phantom tic-tac-toe (Sustr et al.'s Monte Carlo continual resolving uses it).
