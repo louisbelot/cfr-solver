@@ -434,9 +434,12 @@ moves run on separate domains.
 One exact best response on the full 3x3 game takes about 30 s per player on
 16 domains (31.7 s for the first player and 26.6 s for the second against the
 uniform policy, which never prunes a branch). The first version kept the
-frontier as lists of records and looked policies up in a hash table: 369 s
-and 52 s. The uniform policy is 0.7887 exploitable (the two best responses
-earn 0.953125 and 0.624339).
+frontier as lists of records and looked every policy up in a hash table, and
+had not finished the first player after ten minutes. Dense ids took it to
+369 s and 52 s, and reusing the frontier buffers (the loop stopped
+allocating, so OCaml 5's stop-the-world minor collections stopped stalling
+all 16 domains) to the numbers above. The uniform policy is 0.7887
+exploitable (the two best responses earn 0.953125 and 0.624339).
 
 ```
 $ cfr-solver phantom --sampling os,es -n 60000000,10000 --exact --csv docs/phantom.csv --svg docs/phantom.svg
@@ -459,6 +462,68 @@ exploitability point is a full best response. The `vs_uniform` column of the
 CSV is a sampled average over 4,000 games against a uniform player (standard
 error about 0.012), which climbs from 0.46 at a million iterations to 0.56 for outcome sampling and to
 0.61 for external sampling as exploitability falls.
+
+### Imperfect recall
+
+Lanctot et al. (2012) used phantom tic-tac-toe to show that CFR on an
+abstraction that forgets part of the history can still have bounded regret
+in the full game, as long as the abstraction is well-formed. `Phantom.abstract`
+implements their four abstractions as maps on information-set keys:
+
+- FOSF forgets the order of the failures inside a turn. Well-formed.
+- FOI keeps the sequence of failures and the sequence of successes but not how
+  they interleave.
+- FOS keeps the order of failures and only the set of successes.
+- FOE keeps only the view: which cells are mine and which I know are theirs.
+
+`--abstraction` trains on the abstract keys and the best response still plays
+the full game, so the numbers below are full-game exploitability, not regret
+in the abstraction (Lanctot et al. plot the sum of average regrets).
+
+```
+$ cfr-solver phantom --sampling os --abstraction perfect,fosf,foi,fos,foe -n 30000000 --per-decade 1 --exact --csv docs/phantom-recall.csv --svg docs/phantom-recall.svg
+```
+
+![Full-game exploitability of OS MCCFR on four imperfect-recall abstractions](docs/phantom-recall.svg)
+
+| abstraction | infosets stored | after 10^6 | after 10^7 | after 3x10^7 |
+|---|---:|---:|---:|---:|
+| perfect recall | 1,606,059 | 0.2124 | 0.0651 | 0.0325 |
+| FOSF | 987,147 | 0.2185 | 0.0563 | 0.0333 |
+| FOI | 354,370 | 0.1872 | 0.0834 | 0.0504 |
+| FOS | 50,100 | 0.1734 | 0.0406 | 0.0405 |
+| FOE | 12,191 | 0.1303 | 0.0462 | 0.0551 |
+
+FOSF tracks perfect recall to the end with 39% fewer tables, which is what
+well-formedness promises. The three that are not well-formed learn faster at
+first, since every sample lands on far fewer tables, and then stall: FOS is
+flat from 10^7 on and FOE gets worse between 10^7 and 3x10^7. Lanctot et al.
+see the same split (regret that stops shrinking for FOI, FOS and FOE), though
+my FOS is much smaller than theirs, so it may not be the same abstraction. FOE ends 70% more exploitable than perfect
+recall from 0.8% of the memory.
+
+### Abrupt rules
+
+In OpenSpiel's abrupt version, used by Rudolph et al. (2025) and the MIT
+6.S890 course challenge, a failed move ends the turn. The opponent can then
+fail too, and whether it can depends on which of my marks it has already
+found, so the belief search tracks (opponent marks, opponent knowledge)
+pairs instead of mark sets. `--abrupt` switches every part over.
+
+```
+$ cfr-solver phantom --abrupt --sizes
+3x3-3-abrupt: 27115470835 histories, 13578403440 terminal
+  infosets 14482810 + 8827459 = 23310269
+  infoset-action pairs 21802017 + 20608065 = 42410082
+  (13.3 s)
+```
+
+The history count fits the "approximately 27 billion" game states in the MIT
+handout. The game is four times larger in information sets, the uniform
+policy is less exploitable (0.6193: best responses earn 0.847140 and
+0.391529), and outcome sampling gets it to 0.1808 after 10^6 iterations,
+0.0850 after 10^7 and 0.0417 after 3x10^7 (414,752,486 nodes, 193 s), storing
+2.0 million of the 23.3 million information sets (`docs/phantom-abrupt.csv`).
 
 ## Playing the solver
 
