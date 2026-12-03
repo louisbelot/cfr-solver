@@ -278,6 +278,15 @@ type policy = int -> int -> float array
 
 let of_strategy b s k n = Strategy.probs s (describe b k) ~n
 
+let playout b rng (pis : policy array) =
+  let rec go st =
+    let acts = Array.of_list (cells (legal b st)) in
+    let n = Array.length acts in
+    let a = Rng.pick rng (pis.(st.mover) (key st) n) 0 n in
+    match play b st acts.(a) with Over u -> u | Next st' -> go st'
+  in
+  go root
+
 type frontier = {
   mutable ids : int array;
   mutable fs : int array;
