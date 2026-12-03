@@ -1,12 +1,15 @@
 open Cfr_solver
 
 let boards =
-  [
-    Phantom.grid ~rows:1 ~cols:5 ~k:3;
-    Phantom.grid ~rows:2 ~cols:3 ~k:2;
-    Phantom.grid ~rows:2 ~cols:3 ~k:3;
-    Phantom.grid ~rows:2 ~cols:2 ~k:2;
-  ]
+  let classical =
+    [
+      Phantom.grid ~rows:1 ~cols:5 ~k:3;
+      Phantom.grid ~rows:2 ~cols:3 ~k:2;
+      Phantom.grid ~rows:2 ~cols:3 ~k:3;
+      Phantom.grid ~rows:2 ~cols:2 ~k:2;
+    ]
+  in
+  classical @ List.map Phantom.abrupt classical
 
 let small = Phantom.grid ~rows:2 ~cols:3 ~k:2
 
@@ -42,6 +45,17 @@ let rules () =
     "p0 sees only its own attempts" "P0 4 0x 8"
     (Phantom.describe b (Phantom.key (follow b [ 4; 4; 0; 0; 8; 3 ])));
   Alcotest.(check int) "p1 to move" 1 (Phantom.mover st)
+
+let abrupt_rules () =
+  let b = Phantom.abrupt Phantom.standard in
+  let st = follow b [ 4; 4 ] in
+  Alcotest.(check int) "failed move passes the turn" 0 (Phantom.mover st);
+  Alcotest.(check string)
+    "p0 does not see the failure" "P0 4"
+    (Phantom.describe b (Phantom.key st));
+  Alcotest.(check string)
+    "p1 keeps it" "P1 4x 0"
+    (Phantom.describe b (Phantom.key (follow b [ 4; 4; 8; 0; 1 ])))
 
 let line_ends_game () =
   let b = Phantom.standard in
@@ -212,6 +226,7 @@ let tests =
   [
     Alcotest.test_case "line masks" `Quick lines;
     Alcotest.test_case "failed moves" `Quick rules;
+    Alcotest.test_case "abrupt failures" `Quick abrupt_rules;
     Alcotest.test_case "a line ends the game" `Quick line_ends_game;
     Alcotest.test_case "full board draws" `Quick draw;
     Alcotest.test_case "sizes match the tree" `Quick tree_sizes;

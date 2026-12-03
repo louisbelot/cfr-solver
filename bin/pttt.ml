@@ -59,8 +59,9 @@ let versus b rng pi games =
   done;
   !total /. float_of_int games
 
-let run b sizes chosen kinds budgets per_decade exact games domains seed csv svg
-    =
+let run b abrupt sizes chosen kinds budgets per_decade exact games domains seed
+    csv svg =
+  let b = if abrupt then Phantom.abrupt b else b in
   print_sizes b kinds;
   if not sizes then begin
     let rows = ref [] and curves = ref [] in
@@ -141,16 +142,20 @@ let cmds =
     Cmd.v
       (Cmd.info "phantom"
          ~doc:
-           "Phantom tic-tac-toe (classical rules: a move into a hidden enemy \
-            mark fails and the player tries again). Exact sizes by a belief \
-            search, outcome- and external-sampling MCCFR on the lazily \
-            expanded tree, and an exact best response.")
+           "Phantom tic-tac-toe (by default the classical rules: a move into a \
+            hidden enemy mark fails and the player tries again). Exact sizes \
+            by a belief search, outcome- and external-sampling MCCFR on the \
+            lazily expanded tree, and an exact best response.")
       Term.(
         const run
         $ Arg.(
             value & opt board Phantom.standard
             & info [ "board" ] ~docv:"RxC-K"
                 ~doc:"Board rows, columns and line length.")
+        $ Arg.(
+            value & flag
+            & info [ "abrupt" ]
+                ~doc:"A failed move passes the turn (OpenSpiel's abrupt rules).")
         $ Arg.(value & flag & info [ "sizes" ] ~doc:"Print sizes and stop.")
         $ Arg.(
             value

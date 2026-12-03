@@ -4,6 +4,7 @@ type board = {
   lines : int array;
   won : bool array;
   size : int array;
+  abrupt : bool;
 }
 
 let popcount m =
@@ -16,7 +17,14 @@ let make name cells lines =
     Array.init (1 lsl cells) (fun m ->
         Array.exists (fun l -> m land l = l) lines)
   in
-  { name; cells; lines; won; size = Array.init (1 lsl cells) popcount }
+  {
+    name;
+    cells;
+    lines;
+    won;
+    size = Array.init (1 lsl cells) popcount;
+    abrupt = false;
+  }
 
 let grid ~rows ~cols ~k =
   if rows < 1 || cols < 1 || k < 1 then invalid_arg "Phantom.grid";
@@ -43,6 +51,7 @@ let grid ~rows ~cols ~k =
     (Array.of_list (List.sort_uniq compare lines))
 
 let standard = grid ~rows:3 ~cols:3 ~k:3
+let abrupt b = { b with abrupt = true; name = b.name ^ "-abrupt" }
 
 type state = {
   mine : int;
@@ -77,12 +86,19 @@ type step = Next of state | Over of float
 let play b st c =
   let bit = 1 lsl c in
   if st.theirs land bit <> 0 then
-    Next
-      {
-        st with
-        known = st.known lor bit;
-        seq = (st.seq * base b) + (2 * c) + 2;
-      }
+    let known = st.known lor bit and seq = (st.seq * base b) + (2 * c) + 2 in
+    if b.abrupt then
+      Next
+        {
+          mine = st.theirs;
+          theirs = st.mine;
+          known = st.known';
+          known' = known;
+          seq = st.seq';
+          seq' = seq;
+          mover = 1 - st.mover;
+        }
+    else Next { st with known; seq }
   else
     let mine = st.mine lor bit in
     if b.won.(mine) then Over (if st.mover = 0 then 1. else -1.)
@@ -200,23 +216,35 @@ let index b p =
       a := a'
     end
   in
-  let stamp = Array.make (1 lsl b.cells) 0 and clock = ref 0 in
-  let respond m fs =
+  let stamp = Array.make (1 lsl (2 * b.cells)) 0 and clock = ref 0 in
+  let respond m ws =
     incr clock;
+    let add acc w =
+      if stamp.(w) = !clock then acc
+      else begin
+        stamp.(w) <- !clock;
+        w :: acc
+      end
+    in
     List.fold_left
-      (fun acc f ->
-        List.fold_left
-          (fun acc c ->
-            let g = f lor (1 lsl c) in
-            if b.won.(g) || b.size.(g lor m) = b.cells || stamp.(g) = !clock
-            then acc
-            else begin
-              stamp.(g) <- !clock;
-              g :: acc
-            end)
-          acc
-          (cells (full b land lnot (f lor m))))
-      [] fs
+      (fun acc w ->
+        let f = w land full b and kq = w lsr b.cells in
+        let acc =
+          List.fold_left
+            (fun acc c ->
+              let g = f lor (1 lsl c) in
+              if b.won.(g) || b.size.(g lor m) = b.cells then acc
+              else add acc (g lor (kq lsl b.cells)))
+            acc
+            (cells (full b land lnot (f lor m)))
+        in
+        if b.abrupt then
+          List.fold_left
+            (fun acc c -> add acc (f lor ((kq lor (1 lsl c)) lsl b.cells)))
+            acc
+            (cells (m land lnot kq))
+        else acc)
+      [] ws
   in
   let rec decide m k fs seq =
     let id = !ids and o = !used and avail = full b land lnot (m lor k) in
@@ -231,22 +259,23 @@ let index b p =
     List.iteri
       (fun j c ->
         let bit = 1 lsl c in
-        let hit, miss = List.partition (fun f -> f land bit <> 0) fs in
+        let hit, miss = List.partition (fun w -> w land bit <> 0) fs in
+        let hit = if b.abrupt then respond m hit else hit in
         if hit <> [] then begin
           let child = decide m (k lor bit) hit ((seq * base b) + (2 * c) + 2) in
           !fail.(o + j) <- child
         end;
-        match miss with
-        | f :: _ ->
-            let m' = m lor bit in
-            if (not b.won.(m')) && b.size.(m' lor f) < b.cells then
-              begin match respond m' miss with
-              | [] -> ()
-              | next ->
-                  let child = decide m' k next ((seq * base b) + (2 * c) + 1) in
-                  !succ.(o + j) <- child
-              end
-        | [] -> ())
+        let m' = m lor bit in
+        let live =
+          List.filter (fun w -> b.size.(w land full b lor m') < b.cells) miss
+        in
+        if (not b.won.(m')) && live <> [] then
+          begin match respond m' live with
+          | [] -> ()
+          | next ->
+              let child = decide m' k next ((seq * base b) + (2 * c) + 1) in
+              !succ.(o + j) <- child
+          end)
       (cells avail);
     id
   in
@@ -395,7 +424,9 @@ let best_response ?(domains = 1) b (pi : policy) p =
         let pr = probs.(o + !j) in
         if pr > 0. then begin
           let w = w *. pr in
-          if m land bit <> 0 then turn ix.fail.(o + !j) f w
+          if m land bit <> 0 then
+            if b.abrupt then push dst ix.fail.(o + !j) f w
+            else turn ix.fail.(o + !j) f w
           else
             let g = f lor bit in
             if b.won.(g) then term := !term -. w
@@ -413,31 +444,42 @@ let best_response ?(domains = 1) b (pi : policy) p =
   let solve start =
     let main = Array.init (b.cells + 2) (fun _ -> frontier ())
     and temp = Array.init (b.cells + 2) (fun _ -> frontier ()) in
-    let split src dst bit hit =
+    let split src dst keep =
       dst.len <- 0;
       for s = 0 to src.len - 1 do
-        if src.fs.(s) land bit <> 0 = hit then
-          push dst src.ids.(s) src.fs.(s) src.ws.(s)
+        if keep src.fs.(s) then push dst src.ids.(s) src.fs.(s) src.ws.(s)
       done
     in
     let rec action d m k bit =
-      let src = main.(d) and dst = main.(d + 1) and miss = temp.(d + 1) in
-      split src dst bit true;
-      let vf = if dst.len > 0 then decide (d + 1) m (k lor bit) else 0. in
-      split src miss bit false;
+      let src = main.(d) and dst = main.(d + 1) and tmp = temp.(d + 1) in
+      let vf =
+        if b.abrupt then begin
+          split src tmp (fun f -> f land bit <> 0);
+          if tmp.len = 0 then 0.
+          else
+            let term = respond m tmp dst in
+            term +. if dst.len = 0 then 0. else decide (d + 1) m (k lor bit)
+        end
+        else begin
+          split src dst (fun f -> f land bit <> 0);
+          if dst.len > 0 then decide (d + 1) m (k lor bit) else 0.
+        end
+      in
       let m' = m lor bit in
-      if miss.len = 0 then vf
-      else if b.won.(m') then begin
+      if b.won.(m') then begin
         let v = ref vf in
-        for s = 0 to miss.len - 1 do
-          v := !v +. miss.ws.(s)
+        for s = 0 to src.len - 1 do
+          if src.fs.(s) land bit = 0 then v := !v +. src.ws.(s)
         done;
         !v
       end
-      else if b.size.(m' lor miss.fs.(0)) = b.cells then vf
-      else
-        let term = respond m' miss dst in
-        vf +. term +. if dst.len = 0 then 0. else decide (d + 1) m' k
+      else begin
+        split src tmp (fun f -> f land bit = 0 && b.size.(f lor m') < b.cells);
+        if tmp.len = 0 then vf
+        else
+          let term = respond m' tmp dst in
+          vf +. term +. if dst.len = 0 then 0. else decide (d + 1) m' k
+      end
     and decide d m k =
       let best = ref Float.neg_infinity
       and rest = ref (full b land lnot (m lor k)) in
