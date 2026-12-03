@@ -362,6 +362,104 @@ winning. Scored win/loss, a best response to the points-optimal profile gains
 0.41 per game from either seat with 5 cards (0.40 with a descending deck, 0.28
 with 4 cards), on a scale where a sure win is worth 1.
 
+## Phantom tic-tac-toe
+
+Tic-tac-toe where neither player sees the other's marks. On your turn you
+pick a cell; if it is free your mark goes there and the turn passes, if the
+opponent already holds it the move fails, you learn that the cell is taken,
+and you pick again. Nobody is told how many attempts the other side needed.
+These are the classical rules of Lanctot et al. (2012) and of OpenSpiel's
+`phantom_ttt` with its default observation type. A player's information set
+is the list of its own attempts with their outcomes, packed into one integer
+(base 2n + 1, one digit per attempt), so the tree never has to exist: the
+solvers expand it as they go. `Phantom.grid` builds any board up to nine
+cells with lines of length k, which gives small versions to test on.
+
+### Sizes
+
+The full game has 19,934,533,171 histories, so walking it to count
+information sets is out. `Phantom.index` counts them through each player's
+beliefs instead: a depth-first search over one player's own attempts that
+carries the set of opponent mark sets still consistent with what that player
+has seen. A failed attempt keeps the sets containing the cell, a success keeps
+the others, and the opponent's turn extends every surviving set by one legal
+mark that does not complete a line or fill the board. Since the order in which
+the opponent placed its marks never matters again, a set of bitmasks is the
+whole belief state. On the small boards these counts match a brute-force walk
+of the generic game tree exactly, and the history count comes from a memoized
+walk over (marks, marks, known, known).
+
+```
+$ cfr-solver phantom --sizes --abstraction fosf,foi,fos,foe
+3x3-3: 19934533171 histories, 9829101024 terminal
+  infosets 3683314 + 2307355 = 5990669
+  infoset-action pairs 6384801 + 5772465 = 12157266
+  (1.1 s)
+  fosf 2976593 infosets, 6664770 pairs
+  foi  513077 infosets, 1180938 pairs
+  fos  60619 infosets, 175136 pairs
+  foe  12389 infosets, 47946 pairs
+```
+
+Lanctot et al. give |H| about 10^10 and 11,695,314 infoset-action pairs for
+the full game. I get 12,157,266, 3.9% more. Their imperfect-recall
+abstractions show the same pattern: FOE (a player remembers only its view of
+the board) has 47,818 pairs in their Table 1 and 47,946 here, FOI 1,147,530
+against 1,180,938. Two of their numbers do not fit my reading of the
+abstractions at all (FOSF 9,347,010 against 6,664,770, FOS 1,484,168 against
+175,136), and I could not find their code, so the gap is unexplained. The
+rules in their text are the ones implemented here.
+
+### Solving it
+
+`Phantom_mccfr` runs outcome-sampling and external-sampling MCCFR over the
+integer keys, with regrets and strategy sums in two flat float arrays and a
+hash table from key to offset, so the 6 million information sets fit in a few
+hundred megabytes.
+
+The exact best response is the interesting part. A best responder's
+information set is a set of histories, one per opponent sequence consistent
+with what it has seen, and after any of its actions the next information set
+is the same for all of them (it observes nothing during the opponent's turn).
+So the best response is a search over the responder's own sequences that
+carries a frontier of (opponent infoset, opponent marks, opponent reach)
+triples: an action splits the frontier into worlds where the cell was taken
+and worlds where it was free, and the opponent's turn expands every world
+through the opponent's policy. Each history is touched once. The opponent's
+infosets get dense ids from the same belief search, with child ids for every
+(cell, outcome), so the inner loop is array lookups with no hashing, and the
+frontiers live in per-depth buffers so it does not allocate. The nine first
+moves run on separate domains.
+
+One exact best response on the full 3x3 game takes about 30 s per player on
+16 domains (31.7 s for the first player and 26.6 s for the second against the
+uniform policy, which never prunes a branch). The first version kept the
+frontier as lists of records and looked policies up in a hash table: 369 s
+and 52 s. The uniform policy is 0.7887 exploitable (the two best responses
+earn 0.953125 and 0.624339).
+
+```
+$ cfr-solver phantom --sampling os,es -n 60000000,10000 --exact --csv docs/phantom.csv --svg docs/phantom.svg
+```
+
+![Exact exploitability of OS and ES MCCFR in phantom tic-tac-toe](docs/phantom.svg)
+
+| | iterations | nodes touched | infosets stored | seconds | exploitability |
+|---|---:|---:|---:|---:|---:|
+| outcome sampling | 10,000,000 | 163,572,370 | 1,162,248 | 48.9 | 0.0651 |
+| outcome sampling | 60,000,000 | 982,968,332 | 1,867,107 | 297.0 | 0.0152 |
+| external sampling | 1,000 | 130,337,890 | 3,413,220 | 42.7 | 0.0857 |
+| external sampling | 10,000 | 1,277,297,813 | 3,638,235 | 409.8 | 0.0221 |
+
+Per node touched, outcome sampling is ahead the whole way and it only ever
+stores 1.9 million of the 6 million information sets, where external sampling
+fills 3.6 million in its first thousand iterations because every one of the
+walker's actions is explored. The seconds are training time only; each
+exploitability point is a full best response. The `vs_uniform` column of the
+CSV is a sampled average over 4,000 games against a uniform player (standard
+error about 0.012), which climbs from 0.46 at a million iterations to 0.56 for outcome sampling and to
+0.61 for external sampling as exploitability falls.
+
 ## Playing the solver
 
 `cfr-solver play -g GAME` solves the game with DCFR and deals hands against
@@ -3789,6 +3887,13 @@ The tests check against numbers that come from outside this code:
   entries of their 5-card first-move table and the exact 510-digit fraction of
   its first entry. The exact and float recursions agree on every 4-card
   subgame, and the recursion's profile has NashConv 0 in the game tree.
+- Phantom tic-tac-toe: on four small boards the belief-search counts of
+  information sets and infoset-action pairs equal those of the generic tree
+  builder, and the history and terminal counts equal the generic tree walk
+  (which also checks perfect recall). The phantom best response equals the
+  generic one to 1e-9 for uniform and DCFR profiles, parallel equals serial,
+  and the 3x3 abstract sizes are pinned to counts from a second, separately
+  written belief search.
 - Local best response: never above the exact best response for 200 random
   Kuhn profiles and 20 each in Leduc and Goofspiel under three rollouts, equal
   to it for Kuhn's second player (who never moves twice), equal to it with the
