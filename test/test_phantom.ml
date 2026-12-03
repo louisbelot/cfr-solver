@@ -146,6 +146,68 @@ let mccfr_converges sampling () =
       (Phantom_mccfr.sampling_name sampling)
       e start
 
+let abstractions () =
+  let b = Phantom.standard in
+  let k moves = Phantom.key (follow b moves) in
+  let fails_01 = k [ 0; 8; 1; 0; 1; 5; 3 ]
+  and fails_10 = k [ 0; 8; 1; 1; 0; 5; 3 ]
+  and early = k [ 0; 0; 8; 1; 5; 3 ]
+  and late = k [ 0; 8; 1; 0; 5; 3 ]
+  and hits_58 = k [ 0; 5; 1; 8; 3 ]
+  and hits_85 = k [ 0; 8; 1; 5; 3 ] in
+  let same a x y = Phantom.abstract b a x = Phantom.abstract b a y in
+  List.iter
+    (fun (a, x, y, expected) ->
+      Alcotest.(check bool)
+        (Printf.sprintf "%s: %s / %s"
+           (Phantom.abstraction_name a)
+           (Phantom.describe b x) (Phantom.describe b y))
+        expected (same a x y))
+    [
+      (Phantom.Perfect, fails_01, fails_10, false);
+      (Fosf, fails_01, fails_10, true);
+      (Fosf, early, late, false);
+      (Foi, early, late, true);
+      (Foi, hits_58, hits_85, false);
+      (Fos, hits_58, hits_85, true);
+      (Fos, early, late, true);
+      (Foe, early, late, true);
+      (Foe, hits_58, hits_85, true);
+      (Foe, fails_01, early, false);
+    ]
+
+let abstract_sizes () =
+  let b = Phantom.standard in
+  let s = Phantom.sizes b in
+  Alcotest.(check (pair int int))
+    "perfect"
+    (s.infosets.(0) + s.infosets.(1), s.pairs.(0) + s.pairs.(1))
+    (Phantom.abstract_sizes b Perfect);
+  List.iter
+    (fun (a, expected) ->
+      Alcotest.(check (pair int int))
+        (Phantom.abstraction_name a)
+        expected
+        (Phantom.abstract_sizes b a))
+    [
+      (Phantom.Fosf, (2_976_593, 6_664_770));
+      (Foi, (513_077, 1_180_938));
+      (Fos, (60_619, 175_136));
+      (Foe, (12_389, 47_946));
+    ]
+
+let well_formed () =
+  let b = Phantom.grid ~rows:2 ~cols:3 ~k:3 in
+  let t =
+    Phantom_mccfr.create ~seed:3 ~abstraction:Fosf b
+      (Phantom_mccfr.Outcome { epsilon = 0.6 })
+  in
+  let start = Phantom.exploitability b (Phantom_mccfr.average t) in
+  Phantom_mccfr.run t 20_000;
+  let e = Phantom.exploitability b (Phantom_mccfr.average t) in
+  if not (e < start /. 10.) then
+    Alcotest.failf "fosf: exploitability %g from %g" e start
+
 let tests =
   [
     Alcotest.test_case "line masks" `Quick lines;
@@ -161,4 +223,7 @@ let tests =
       (mccfr_converges (Phantom_mccfr.Outcome { epsilon = 0.6 }));
     Alcotest.test_case "external sampling" `Quick
       (mccfr_converges Phantom_mccfr.External);
+    Alcotest.test_case "abstract keys" `Quick abstractions;
+    Alcotest.test_case "abstract sizes" `Quick abstract_sizes;
+    Alcotest.test_case "fosf converges" `Quick well_formed;
   ]

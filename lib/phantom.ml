@@ -274,6 +274,62 @@ let sizes b =
   let i0, s0 = infosets b 0 and i1, s1 = infosets b 1 in
   { histories; terminals; infosets = [| i0; i1 |]; pairs = [| s0; s1 |] }
 
+type abstraction = Perfect | Fosf | Foi | Fos | Foe
+
+let abstraction_name = function
+  | Perfect -> "perfect"
+  | Fosf -> "fosf"
+  | Foi -> "foi"
+  | Fos -> "fos"
+  | Foe -> "foe"
+
+let abstract b a k =
+  if a = Perfect then k
+  else
+    let rec digits s acc =
+      if s = 0 then acc else digits (s / base b) ((s mod base b) :: acc)
+    in
+    let failed d = d land 1 = 0 and cell d = (d - 1) / 2 in
+    let decimal = List.fold_left (fun n d -> (n * 10) + cell d + 1) 0 in
+    let mask = List.fold_left (fun m d -> m lor (1 lsl cell d)) 0 in
+    let code =
+      match a with
+      | Perfect | Fosf ->
+          let rec turns acc pending = function
+            | [] -> List.rev_append acc (List.sort compare pending)
+            | d :: rest when failed d -> turns acc (d :: pending) rest
+            | d :: rest ->
+                turns
+                  (d :: List.rev_append (List.sort compare pending) acc)
+                  [] rest
+          in
+          List.fold_left
+            (fun n d -> (n * base b) + d)
+            0
+            (turns [] [] (digits (k lsr 1) []))
+      | Foi | Fos | Foe -> (
+          let fails, hits = List.partition failed (digits (k lsr 1) []) in
+          match a with
+          | Foi -> (decimal fails * 1_000_000_000) + decimal hits
+          | Fos -> (decimal fails lsl b.cells) lor mask hits
+          | _ -> (mask fails lsl b.cells) lor mask hits)
+    in
+    (2 * code) + (k land 1)
+
+let abstract_sizes b a =
+  let seen = Hashtbl.create 65_536 and pairs = ref 0 in
+  for p = 0 to 1 do
+    let ix = index b p in
+    for id = 0 to ix.count - 1 do
+      let k = abstract b a ix.keys.(id) in
+      if not (Hashtbl.mem seen k) then begin
+        Hashtbl.add seen k ();
+        pairs := !pairs + popcount ix.open_.(id)
+      end
+    done
+  done;
+  (Hashtbl.length seen, !pairs)
+
 type policy = int -> int -> float array
 
 let of_strategy b s k n = Strategy.probs s (describe b k) ~n

@@ -35,6 +35,12 @@ val histories : board -> int * int
 val infosets : board -> int -> int * int
 val sizes : board -> sizes
 
+type abstraction = Perfect | Fosf | Foi | Fos | Foe
+
+val abstraction_name : abstraction -> string
+val abstract : board -> abstraction -> int -> int
+val abstract_sizes : board -> abstraction -> int * int
+
 type policy = int -> int -> float array
 
 val of_strategy : board -> Strategy.t -> policy

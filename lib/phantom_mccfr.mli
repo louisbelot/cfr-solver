@@ -4,7 +4,13 @@ val sampling_name : sampling -> string
 
 type t
 
-val create : ?seed:int -> Phantom.board -> sampling -> t
+val create :
+  ?seed:int ->
+  ?abstraction:Phantom.abstraction ->
+  Phantom.board ->
+  sampling ->
+  t
+
 val iterate : t -> unit
 val run : t -> int -> unit
 val iterations : t -> int

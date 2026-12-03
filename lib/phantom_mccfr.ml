@@ -6,6 +6,7 @@ let sampling_name = function
 
 type t = {
   board : Phantom.board;
+  abstraction : Phantom.abstraction;
   sampling : sampling;
   rng : Rng.t;
   index : (int, int) Hashtbl.t;
@@ -16,13 +17,14 @@ type t = {
   mutable touched : int;
 }
 
-let create ?(seed = 1) board sampling =
+let create ?(seed = 1) ?(abstraction = Phantom.Perfect) board sampling =
   (match sampling with
   | Outcome { epsilon } when not (epsilon > 0. && epsilon <= 1.) ->
       invalid_arg "Phantom_mccfr.create: epsilon must be in (0, 1]"
   | _ -> ());
   {
     board;
+    abstraction;
     sampling;
     rng = Rng.make seed;
     index = Hashtbl.create 65_536;
@@ -34,6 +36,7 @@ let create ?(seed = 1) board sampling =
   }
 
 let slot t k n =
+  let k = Phantom.abstract t.board t.abstraction k in
   match Hashtbl.find_opt t.index k with
   | Some o -> o
   | None ->
@@ -147,7 +150,7 @@ let touched t = t.touched
 let infosets t = Hashtbl.length t.index
 
 let average t k n =
-  match Hashtbl.find_opt t.index k with
+  match Hashtbl.find_opt t.index (Phantom.abstract t.board t.abstraction k) with
   | None -> Array.make n (1. /. float_of_int n)
   | Some o ->
       let total = ref 0. in
