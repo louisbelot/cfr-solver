@@ -4,11 +4,13 @@ type board = private {
   lines : int array;
   won : bool array;
   size : int array;
+  abrupt : bool;
 }
 
 val make : string -> int -> int array -> board
 val grid : rows:int -> cols:int -> k:int -> board
 val standard : board
+val abrupt : board -> board
 
 type state
 
