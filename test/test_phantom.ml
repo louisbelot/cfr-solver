@@ -8,6 +8,8 @@ let boards =
     Phantom.grid ~rows:2 ~cols:2 ~k:2;
   ]
 
+let small = Phantom.grid ~rows:2 ~cols:3 ~k:2
+
 let lines () =
   Alcotest.(check int) "3x3 lines" 8 (Array.length Phantom.standard.lines);
   Alcotest.(check int)
@@ -88,6 +90,51 @@ let standard_sizes () =
   Alcotest.(check (array int)) "infosets" [| 3_683_314; 2_307_355 |] s.infosets;
   Alcotest.(check (array int)) "pairs" [| 6_384_801; 5_772_465 |] s.pairs
 
+let solved b n =
+  let (module G : Game.S) = Phantom.game b in
+  let module S = Cfr.Make (G) in
+  let s = S.create ~algorithm:Cfr.dcfr () in
+  S.run s n;
+  ((module G : Game.S), S.average_strategy s)
+
+let best_response_matches () =
+  List.iter
+    (fun (b : Phantom.board) ->
+      let (module G : Game.S), s = solved b 20 in
+      let module B = Best_response.Make (G) in
+      let uniform = Strategy.empty in
+      List.iter
+        (fun (label, strat) ->
+          Alcotest.(check (float 1e-9))
+            (Printf.sprintf "%s nash conv, %s" b.name label)
+            (B.nash_conv strat)
+            (Phantom.nash_conv b (Phantom.of_strategy b strat)))
+        [ ("uniform", uniform); ("dcfr 20", s) ])
+    boards
+
+let parallel_matches () =
+  let b = Phantom.grid ~rows:3 ~cols:3 ~k:2 in
+  let pi _ n =
+    Array.init n (fun a ->
+        float_of_int (a + 1) /. float_of_int (n * (n + 1) / 2))
+  in
+  List.iter
+    (fun p ->
+      Alcotest.(check (float 1e-12))
+        (Printf.sprintf "p%d" p)
+        (Phantom.best_response b pi p)
+        (Phantom.best_response ~domains:4 b pi p))
+    [ 0; 1 ]
+
+let equilibrium () =
+  let _, s = solved small 2000 in
+  let pi = Phantom.of_strategy small s in
+  let nc = Phantom.nash_conv small pi in
+  if nc > 1e-3 then Alcotest.failf "dcfr nash conv %g" nc;
+  let v0 = Phantom.best_response small pi 0
+  and v1 = Phantom.best_response small pi 1 in
+  if v0 < -.v1 -. 1e-12 then Alcotest.fail "best responses below the value"
+
 let tests =
   [
     Alcotest.test_case "line masks" `Quick lines;
@@ -96,4 +143,7 @@ let tests =
     Alcotest.test_case "full board draws" `Quick draw;
     Alcotest.test_case "sizes match the tree" `Quick tree_sizes;
     Alcotest.test_case "3x3 sizes" `Quick standard_sizes;
+    Alcotest.test_case "best response matches" `Quick best_response_matches;
+    Alcotest.test_case "parallel best response" `Quick parallel_matches;
+    Alcotest.test_case "dcfr equilibrium" `Quick equilibrium;
   ]
