@@ -34,3 +34,10 @@ type sizes = {
 val histories : board -> int * int
 val infosets : board -> int -> int * int
 val sizes : board -> sizes
+
+type policy = int -> int -> float array
+
+val of_strategy : board -> Strategy.t -> policy
+val best_response : ?domains:int -> board -> policy -> int -> float
+val nash_conv : ?domains:int -> board -> policy -> float
+val exploitability : ?domains:int -> board -> policy -> float

@@ -273,3 +273,151 @@ let sizes b =
   let histories, terminals = histories b in
   let i0, s0 = infosets b 0 and i1, s1 = infosets b 1 in
   { histories; terminals; infosets = [| i0; i1 |]; pairs = [| s0; s1 |] }
+
+type policy = int -> int -> float array
+
+let of_strategy b s k n = Strategy.probs s (describe b k) ~n
+
+type frontier = {
+  mutable ids : int array;
+  mutable fs : int array;
+  mutable ws : float array;
+  mutable len : int;
+}
+
+let frontier () =
+  {
+    ids = Array.make 64 0;
+    fs = Array.make 64 0;
+    ws = Array.make 64 0.;
+    len = 0;
+  }
+
+let push q id f w =
+  if q.len = Array.length q.ids then begin
+    let n = 2 * q.len in
+    let grow a z =
+      let a' = Array.make n z in
+      Array.blit a 0 a' 0 q.len;
+      a'
+    in
+    q.ids <- grow q.ids 0;
+    q.fs <- grow q.fs 0;
+    q.ws <- grow q.ws 0.
+  end;
+  q.ids.(q.len) <- id;
+  q.fs.(q.len) <- f;
+  q.ws.(q.len) <- w;
+  q.len <- q.len + 1
+
+let best_response ?(domains = 1) b (pi : policy) p =
+  if domains < 1 then invalid_arg "Phantom.best_response: domains";
+  let ix = index b (1 - p) in
+  let probs = Array.make ix.pairs 0. in
+  for id = 0 to ix.count - 1 do
+    let n = popcount ix.open_.(id) in
+    Array.blit (pi ix.keys.(id) n) 0 probs ix.off.(id) n
+  done;
+  let respond m src dst =
+    dst.len <- 0;
+    let term = ref 0. in
+    let rec turn id f w =
+      let o = ix.off.(id) in
+      let rest = ref ix.open_.(id) and j = ref 0 in
+      while !rest <> 0 do
+        let bit = !rest land - !rest in
+        rest := !rest lxor bit;
+        let pr = probs.(o + !j) in
+        if pr > 0. then begin
+          let w = w *. pr in
+          if m land bit <> 0 then turn ix.fail.(o + !j) f w
+          else
+            let g = f lor bit in
+            if b.won.(g) then term := !term -. w
+            else if b.size.(g lor m) < b.cells then
+              push dst ix.succ.(o + !j) g w
+        end;
+        incr j
+      done
+    in
+    for s = 0 to src.len - 1 do
+      turn src.ids.(s) src.fs.(s) src.ws.(s)
+    done;
+    !term
+  in
+  let solve start =
+    let main = Array.init (b.cells + 2) (fun _ -> frontier ())
+    and temp = Array.init (b.cells + 2) (fun _ -> frontier ()) in
+    let split src dst bit hit =
+      dst.len <- 0;
+      for s = 0 to src.len - 1 do
+        if src.fs.(s) land bit <> 0 = hit then
+          push dst src.ids.(s) src.fs.(s) src.ws.(s)
+      done
+    in
+    let rec action d m k bit =
+      let src = main.(d) and dst = main.(d + 1) and miss = temp.(d + 1) in
+      split src dst bit true;
+      let vf = if dst.len > 0 then decide (d + 1) m (k lor bit) else 0. in
+      split src miss bit false;
+      let m' = m lor bit in
+      if miss.len = 0 then vf
+      else if b.won.(m') then begin
+        let v = ref vf in
+        for s = 0 to miss.len - 1 do
+          v := !v +. miss.ws.(s)
+        done;
+        !v
+      end
+      else if b.size.(m' lor miss.fs.(0)) = b.cells then vf
+      else
+        let term = respond m' miss dst in
+        vf +. term +. if dst.len = 0 then 0. else decide (d + 1) m' k
+    and decide d m k =
+      let best = ref Float.neg_infinity
+      and rest = ref (full b land lnot (m lor k)) in
+      while !rest <> 0 do
+        let bit = !rest land - !rest in
+        rest := !rest lxor bit;
+        best := Float.max !best (action d m k bit)
+      done;
+      !best
+    in
+    fun bit ->
+      let q = main.(0) in
+      q.len <- 0;
+      for s = 0 to start.len - 1 do
+        push q start.ids.(s) start.fs.(s) start.ws.(s)
+      done;
+      action 0 0 0 bit
+  in
+  let top start =
+    let acts = Array.of_list (List.map (fun c -> 1 lsl c) (cells (full b))) in
+    let n = Array.length acts in
+    let vals = Array.make n 0. in
+    let work d () =
+      let run = solve start and j = ref d in
+      while !j < n do
+        vals.(!j) <- run acts.(!j);
+        j := !j + domains
+      done
+    in
+    let spawned =
+      List.init (min domains n - 1) (fun d -> Domain.spawn (work (d + 1)))
+    in
+    work 0 ();
+    List.iter Domain.join spawned;
+    Array.fold_left Float.max Float.neg_infinity vals
+  in
+  let root = frontier () in
+  push root 0 0 1.;
+  if p = 0 then top root
+  else
+    let start = frontier () in
+    let term = respond 0 root start in
+    term +. if start.len = 0 then 0. else top start
+
+let nash_conv ?domains b pi =
+  best_response ?domains b pi 0 +. best_response ?domains b pi 1
+
+let exploitability ?domains b pi = nash_conv ?domains b pi /. 2.
