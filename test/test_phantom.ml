@@ -1,5 +1,13 @@
 open Cfr_solver
 
+let boards =
+  [
+    Phantom.grid ~rows:1 ~cols:5 ~k:3;
+    Phantom.grid ~rows:2 ~cols:3 ~k:2;
+    Phantom.grid ~rows:2 ~cols:3 ~k:3;
+    Phantom.grid ~rows:2 ~cols:2 ~k:2;
+  ]
+
 let lines () =
   Alcotest.(check int) "3x3 lines" 8 (Array.length Phantom.standard.lines);
   Alcotest.(check int)
@@ -45,10 +53,47 @@ let draw () =
   | Phantom.Over u -> Alcotest.(check (float 0.)) "full board" 0. u
   | Next _ -> Alcotest.fail "full board should end the game"
 
+let tree_sizes () =
+  List.iter
+    (fun (b : Phantom.board) ->
+      let s = Phantom.sizes b in
+      let (module G : Game.S) = Phantom.game b in
+      let module C = Game_check.Make (G) in
+      let k = C.check () in
+      Alcotest.(check int) (b.name ^ " histories") k.histories s.histories;
+      Alcotest.(check int) (b.name ^ " terminals") k.terminals s.terminals;
+      let tree = Tree.build (Phantom.game b) in
+      let count p f =
+        Array.fold_left
+          (fun n (i : Tree.infoset) -> if i.player = p then n + f i else n)
+          0 tree.infosets
+      in
+      List.iteri
+        (fun j p ->
+          Alcotest.(check int)
+            (Printf.sprintf "%s infosets p%d" b.name j)
+            (count p (fun _ -> 1))
+            s.infosets.(j);
+          Alcotest.(check int)
+            (Printf.sprintf "%s pairs p%d" b.name j)
+            (count p (fun i -> Array.length i.actions))
+            s.pairs.(j))
+        [ Game.P0; P1 ])
+    boards
+
+let standard_sizes () =
+  let s = Phantom.sizes Phantom.standard in
+  Alcotest.(check int) "histories" 19_934_533_171 s.histories;
+  Alcotest.(check int) "terminals" 9_829_101_024 s.terminals;
+  Alcotest.(check (array int)) "infosets" [| 3_683_314; 2_307_355 |] s.infosets;
+  Alcotest.(check (array int)) "pairs" [| 6_384_801; 5_772_465 |] s.pairs
+
 let tests =
   [
     Alcotest.test_case "line masks" `Quick lines;
     Alcotest.test_case "failed moves" `Quick rules;
     Alcotest.test_case "a line ends the game" `Quick line_ends_game;
     Alcotest.test_case "full board draws" `Quick draw;
+    Alcotest.test_case "sizes match the tree" `Quick tree_sizes;
+    Alcotest.test_case "3x3 sizes" `Quick standard_sizes;
   ]

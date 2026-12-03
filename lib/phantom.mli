@@ -23,3 +23,14 @@ type step = Next of state | Over of float
 val play : board -> state -> int -> step
 val describe : board -> int -> string
 val game : board -> (module Game.S)
+
+type sizes = {
+  histories : int;
+  terminals : int;
+  infosets : int array;
+  pairs : int array;
+}
+
+val histories : board -> int * int
+val infosets : board -> int -> int * int
+val sizes : board -> sizes

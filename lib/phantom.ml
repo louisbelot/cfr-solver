@@ -143,3 +143,133 @@ let game board =
   (module Make (struct
     let board = board
   end) : Game.S)
+
+type sizes = {
+  histories : int;
+  terminals : int;
+  infosets : int array;
+  pairs : int array;
+}
+
+let histories b =
+  let memo = Hashtbl.create 65_536 and w = b.cells in
+  let rec go st =
+    let k =
+      st.mine lor (st.theirs lsl w)
+      lor (st.known lsl (2 * w))
+      lor (st.known' lsl (3 * w))
+    in
+    match Hashtbl.find_opt memo k with
+    | Some r -> r
+    | None ->
+        let r =
+          List.fold_left
+            (fun (h, z) c ->
+              match play b st c with
+              | Over _ -> (h + 1, z + 1)
+              | Next s ->
+                  let h', z' = go s in
+                  (h + h', z + z'))
+            (1, 0)
+            (cells (legal b st))
+        in
+        Hashtbl.add memo k r;
+        r
+  in
+  go root
+
+type index = {
+  count : int;
+  pairs : int;
+  off : int array;
+  open_ : int array;
+  keys : int array;
+  fail : int array;
+  succ : int array;
+}
+
+let index b p =
+  let ids = ref 0 and used = ref 0 in
+  let vec () = ref (Array.make 1024 (-1)) in
+  let off = vec () and open_ = vec () and keys = vec () in
+  let fail = vec () and succ = vec () in
+  let ensure a n =
+    if n > Array.length !a then begin
+      let a' = Array.make (max n (2 * Array.length !a)) (-1) in
+      Array.blit !a 0 a' 0 (Array.length !a);
+      a := a'
+    end
+  in
+  let stamp = Array.make (1 lsl b.cells) 0 and clock = ref 0 in
+  let respond m fs =
+    incr clock;
+    List.fold_left
+      (fun acc f ->
+        List.fold_left
+          (fun acc c ->
+            let g = f lor (1 lsl c) in
+            if b.won.(g) || b.size.(g lor m) = b.cells || stamp.(g) = !clock
+            then acc
+            else begin
+              stamp.(g) <- !clock;
+              g :: acc
+            end)
+          acc
+          (cells (full b land lnot (f lor m))))
+      [] fs
+  in
+  let rec decide m k fs seq =
+    let id = !ids and o = !used and avail = full b land lnot (m lor k) in
+    incr ids;
+    used := o + popcount avail;
+    List.iter (fun a -> ensure a !ids) [ off; open_; keys ];
+    ensure fail !used;
+    ensure succ !used;
+    !off.(id) <- o;
+    !open_.(id) <- avail;
+    !keys.(id) <- (2 * seq) + p;
+    List.iteri
+      (fun j c ->
+        let bit = 1 lsl c in
+        let hit, miss = List.partition (fun f -> f land bit <> 0) fs in
+        if hit <> [] then begin
+          let child = decide m (k lor bit) hit ((seq * base b) + (2 * c) + 2) in
+          !fail.(o + j) <- child
+        end;
+        match miss with
+        | f :: _ ->
+            let m' = m lor bit in
+            if (not b.won.(m')) && b.size.(m' lor f) < b.cells then
+              begin match respond m' miss with
+              | [] -> ()
+              | next ->
+                  let child = decide m' k next ((seq * base b) + (2 * c) + 1) in
+                  !succ.(o + j) <- child
+              end
+        | [] -> ())
+      (cells avail);
+    id
+  in
+  (match p with
+  | 0 -> ignore (decide 0 0 [ 0 ] 0)
+  | _ -> (
+      match respond 0 [ 0 ] with [] -> () | fs -> ignore (decide 0 0 fs 0)));
+  let trim a n = Array.sub !a 0 n in
+  {
+    count = !ids;
+    pairs = !used;
+    off = trim off !ids;
+    open_ = trim open_ !ids;
+    keys = trim keys !ids;
+    fail = trim fail !used;
+    succ = trim succ !used;
+  }
+
+let infosets b p =
+  let ix = index b p in
+  (ix.count, ix.pairs)
+
+let sizes b =
+  let histories, terminals = histories b in
+  let i0, s0 = infosets b 0 and i1, s1 = infosets b 1 in
+  { histories; terminals; infosets = [| i0; i1 |]; pairs = [| s0; s1 |] }
