@@ -36,6 +36,8 @@ module Make (G : Multi.S) = struct
     mirror : mirror;
     base : float array;
     rate : float;
+    mean : bool;
+    seen : int array;
     pooled : bool;
     rng : Rng.t;
     weighting : Cfr.algorithm;
@@ -57,12 +59,9 @@ module Make (G : Multi.S) = struct
     | Clipped c when not (c >= 1.) ->
         invalid_arg "Multi_mccfr.create: clip must be at least 1"
     | _ -> ());
-    (match baseline with
-    | Some r when not (r > 0. && r <= 1.) ->
-        invalid_arg "Multi_mccfr.create: baseline rate must be in (0, 1]"
-    | None when pooled ->
-        invalid_arg "Multi_mccfr.create: pooled needs a baseline"
-    | _ -> ());
+    Mccfr.check_baseline "Multi_mccfr" baseline;
+    if pooled && baseline = None then
+      invalid_arg "Multi_mccfr.create: pooled needs a baseline";
     let tree = Multi_tree.build (module G) in
     let slots = Multi_tree.slots tree in
     let mirror, edges =
@@ -80,7 +79,10 @@ module Make (G : Multi.S) = struct
       out = Array.make ((tree.height + 2) * G.players) 0.;
       mirror;
       base = Array.make (edges * G.players) 0.;
-      rate = Option.value baseline ~default:0.;
+      rate = Mccfr.baseline_rate baseline;
+      mean = baseline = Some Mean;
+      seen =
+        Array.make (if baseline = Some Mean then edges * G.players else 0) 0;
       pooled;
       rng = Rng.make seed;
       weighting;
@@ -104,6 +106,7 @@ module Make (G : Multi.S) = struct
       ret = [| 0. |];
       out = Array.copy t.out;
       base = Array.copy t.base;
+      seen = Array.copy t.seen;
       rng = Rng.split t.rng;
     }
 
@@ -196,7 +199,14 @@ module Make (G : Multi.S) = struct
         v := !v +. (probs.(o + c) *. t.base.(((m.off + c) * np) + j))
       done;
       t.out.(here + j) <- !v;
-      t.base.(k) <- t.base.(k) +. (t.rate *. (x -. t.base.(k)))
+      let r =
+        if t.mean then begin
+          t.seen.(k) <- t.seen.(k) + 1;
+          1. /. float_of_int t.seen.(k)
+        end
+        else t.rate
+      in
+      t.base.(k) <- t.base.(k) +. (r *. (x -. t.base.(k)))
     done
 
   let rec vr t i lo hi node m d =

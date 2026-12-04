@@ -165,15 +165,13 @@ let three_player_kuhn () =
         Alcotest.failf "second player gets %g" u.(1))
     [ Multi_mccfr.Simple; Weighted; Full ]
 
-let vr_matches_two_player (module G : Game.S) n () =
+let vr_matches_two_player baseline (module G : Game.S) n () =
   let module S = Mccfr.Make (G) in
   let module N = Multi_mccfr.Make (Multi.Of_game (G)) in
   List.iter
     (fun (weighting, interval) ->
-      let s = S.create ~seed:5 ~weighting ~interval ~baseline:0.5 External in
-      let m =
-        N.create ~seed:5 ~weighting ~interval ~baseline:0.5 ~pooled:true ()
-      in
+      let s = S.create ~seed:5 ~weighting ~interval ~baseline External in
+      let m = N.create ~seed:5 ~weighting ~interval ~baseline ~pooled:true () in
       S.run s n;
       N.run m n;
       Alcotest.(check int) "touched" (S.touched s) (N.touched m);
@@ -287,7 +285,7 @@ let bad_interval () =
       ignore (M3.create ~averaging:(Clipped 0.5) ()));
   Alcotest.check_raises "rate"
     (Invalid_argument "Multi_mccfr.create: baseline rate must be in (0, 1]")
-    (fun () -> ignore (M3.create ~baseline:0. ()));
+    (fun () -> ignore (M3.create ~baseline:(Mccfr.Rate 0.) ()));
   Alcotest.check_raises "pooled"
     (Invalid_argument "Multi_mccfr.create: pooled needs a baseline") (fun () ->
       ignore (M3.create ~pooled:true ()))
@@ -305,16 +303,24 @@ let tests =
     Alcotest.test_case "seeded" `Quick seeded;
     Alcotest.test_case "three-player kuhn" `Quick three_player_kuhn;
     Alcotest.test_case "pooled vr matches two-player vr on kuhn" `Quick
-      (vr_matches_two_player (module Kuhn) 2_000);
+      (vr_matches_two_player (Mccfr.Rate 0.5) (module Kuhn) 2_000);
     Alcotest.test_case "pooled vr matches two-player vr on leduc" `Quick
-      (vr_matches_two_player (module Leduc) 300);
+      (vr_matches_two_player (Mccfr.Rate 0.5) (module Leduc) 300);
+    Alcotest.test_case "pooled mean vr matches two-player on leduc" `Quick
+      (vr_matches_two_player Mccfr.Mean (module Leduc) 300);
     Alcotest.test_case "es increments match exact" `Quick
       (unbiased (module K3) ~warmup:200 ~samples:20_000);
     Alcotest.test_case "own vr increments match exact" `Quick
-      (unbiased (module K3) ~baseline:0.5 ~warmup:200 ~samples:20_000);
+      (unbiased
+         (module K3)
+         ~baseline:(Mccfr.Rate 0.5) ~warmup:200 ~samples:20_000);
+    Alcotest.test_case "pooled mean vr increments match exact" `Quick
+      (unbiased
+         (module K3)
+         ~baseline:Mccfr.Mean ~pooled:true ~warmup:200 ~samples:20_000);
     Alcotest.test_case "pooled vr increments match exact" `Quick
       (unbiased
          (module K3)
-         ~baseline:0.5 ~pooled:true ~warmup:200 ~samples:20_000);
+         ~baseline:(Mccfr.Rate 0.5) ~pooled:true ~warmup:200 ~samples:20_000);
     Alcotest.test_case "bad interval" `Quick bad_interval;
   ]

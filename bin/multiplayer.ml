@@ -107,7 +107,7 @@ type sampler =
       weighting : Cfr.algorithm;
       interval : int;
       averaging : Multi_mccfr.averaging;
-      baseline : float option;
+      baseline : Mccfr.baseline option;
       pooled : bool;
     }
 
@@ -125,10 +125,12 @@ let samplers =
     ("es-clip16", es ~averaging:(Clipped 16.) ());
     ("es-full", es ~averaging:Full ());
     ("es-linear", es ~weighting:Linear ~interval:1000 ());
-    ("vr-own", es ~baseline:0.5 ());
-    ("vr-pooled", es ~baseline:0.5 ~pooled:true ());
+    ("vr-own", es ~baseline:(Mccfr.Rate 0.5) ());
+    ("vr-pooled", es ~baseline:(Mccfr.Rate 0.5) ~pooled:true ());
+    ("vr-mean", es ~baseline:Mccfr.Mean ~pooled:true ());
     ( "vr-linear",
-      es ~weighting:Linear ~interval:1000 ~baseline:0.5 ~pooled:true () );
+      es ~weighting:Linear ~interval:1000 ~baseline:(Mccfr.Rate 0.5)
+        ~pooled:true () );
   ]
 
 let sample game chosen budget start seeds csv svg =
@@ -403,8 +405,9 @@ let cmds =
       & info [ "r"; "runs" ] ~docv:"LIST"
           ~doc:
             "Any of cfr, dcfr, es, es-weighted, es-clip4, es-clip16, es-full, \
-             es-linear, vr-own, vr-pooled or vr-linear (history baselines \
-             learned by the traverser only, or by every traversal).")
+             es-linear, vr-own, vr-pooled, vr-mean or vr-linear (history \
+             baselines learned by the traverser only, by every traversal, or \
+             as the running mean of every traversal).")
   in
   let budget =
     Arg.(

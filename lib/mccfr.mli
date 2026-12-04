@@ -1,6 +1,11 @@
 type sampling = External | Outcome of { epsilon : float }
 
 val outcome : sampling
+
+type baseline = Rate of float | Mean
+
+val check_baseline : string -> baseline option -> unit
+val baseline_rate : baseline option -> float
 val sampling_name : sampling -> string
 
 module Make (G : Game.S) : sig
@@ -10,7 +15,7 @@ module Make (G : Game.S) : sig
     ?seed:int ->
     ?weighting:Cfr.algorithm ->
     ?interval:int ->
-    ?baseline:float ->
+    ?baseline:baseline ->
     ?eager:bool ->
     sampling ->
     t

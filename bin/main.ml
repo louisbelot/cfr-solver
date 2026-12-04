@@ -74,7 +74,9 @@ let solver ?(par = serial) (module G : Game.S) seed = function
       }
   | (Sampled sampling | Baselined sampling) as a when par.domains = 1 ->
       let module M = Mccfr.Make (G) in
-      let baseline = match a with Baselined _ -> Some 0.5 | _ -> None in
+      let baseline =
+        match a with Baselined _ -> Some (Mccfr.Rate 0.5) | _ -> None
+      in
       let t =
         M.create ~seed ~weighting:par.weighting ~interval:par.batch ?baseline
           sampling

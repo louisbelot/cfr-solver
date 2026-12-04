@@ -10,7 +10,7 @@ module Make (G : Multi.S) : sig
     ?weighting:Cfr.algorithm ->
     ?interval:int ->
     ?averaging:averaging ->
-    ?baseline:float ->
+    ?baseline:Mccfr.baseline ->
     ?pooled:bool ->
     unit ->
     t
