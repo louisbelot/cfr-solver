@@ -20,6 +20,59 @@ let samplings =
     ("es", Phantom_mccfr.External);
   ]
 
+type variant = {
+  label : string;
+  named : bool;
+  baseline : Phantom_mccfr.baseline option;
+  floor : float;
+  linear_average : bool;
+  discount : Phantom_mccfr.discount option;
+}
+
+let plain =
+  {
+    label = "plain";
+    named = false;
+    baseline = None;
+    floor = neg_infinity;
+    linear_average = false;
+    discount = None;
+  }
+
+let variant bits =
+  let token v s =
+    match String.split_on_char ':' s with
+    | [ "plain" ] -> Ok v
+    | [ "rmplus" ] -> Ok { v with floor = 0. }
+    | [ "lin" ] -> Ok { v with linear_average = true }
+    | [ kind; x ] -> (
+        match (kind, float_of_string_opt x, int_of_string_opt x) with
+        | "infoset", Some r, _ ->
+            Ok { v with baseline = Some (Phantom_mccfr.Infoset r) }
+        | "history", Some rate, _ ->
+            Ok { v with baseline = Some (Phantom_mccfr.History { rate; bits }) }
+        | "linear", _, Some k when k > 0 ->
+            Ok { v with discount = Some (Phantom_mccfr.linear k) }
+        | "dcfr", _, Some k when k > 0 ->
+            Ok { v with discount = Some (Phantom_mccfr.dcfr k) }
+        | _ -> Error (`Msg ("bad variant part " ^ s)))
+    | _ -> Error (`Msg ("bad variant part " ^ s))
+  in
+  let parse s =
+    let start, spec =
+      match String.index_opt s '=' with
+      | Some k ->
+          ( { plain with label = String.sub s 0 k; named = true },
+            String.sub s (k + 1) (String.length s - k - 1) )
+      | None -> ({ plain with label = s }, s)
+    in
+    List.fold_left
+      (fun acc part -> Result.bind acc (fun v -> token v part))
+      (Ok start)
+      (String.split_on_char '/' spec)
+  in
+  Arg.conv (parse, fun ppf v -> Format.pp_print_string ppf v.label)
+
 let abstractions =
   List.map
     (fun a -> (Phantom.abstraction_name a, a))
@@ -59,8 +112,8 @@ let versus b rng pi games =
   done;
   !total /. float_of_int games
 
-let run b abrupt sizes chosen kinds budgets per_decade exact games domains seed
-    csv svg =
+let run b abrupt sizes chosen kinds budgets per_decade at exact games domains
+    seed variants csv svg =
   let b = if abrupt then Phantom.abrupt b else b in
   print_sizes b kinds;
   if not sizes then begin
@@ -76,45 +129,63 @@ let run b abrupt sizes chosen kinds budgets per_decade exact games domains seed
               if abstraction = Phantom.Perfect then ""
               else "/" ^ Phantom.abstraction_name abstraction
             in
-            let t = Phantom_mccfr.create ~seed ~abstraction b sampling in
-            let rng = Rng.make (seed + 1) in
-            let clock = ref 0. and points = ref [] in
-            Format.printf "@.%s@." name;
             List.iter
-              (fun k ->
-                let t0 = Unix.gettimeofday () in
-                Phantom_mccfr.run t (k - Phantom_mccfr.iterations t);
-                clock := !clock +. Unix.gettimeofday () -. t0;
-                let pi = Phantom_mccfr.average t in
-                let v = versus b rng pi games in
-                let e =
-                  if exact then begin
-                    let t0 = Unix.gettimeofday () in
-                    let e = Phantom.exploitability ~domains b pi in
-                    Format.printf "    exploitability %.6f (%.1f s)@." e
-                      (Unix.gettimeofday () -. t0);
-                    points := (Phantom_mccfr.touched t, e) :: !points;
-                    Some e
-                  end
-                  else None
+              (fun v ->
+                let name =
+                  if v.named then v.label
+                  else if v.label = "plain" then name
+                  else name ^ "+" ^ v.label
                 in
-                Format.printf
-                  "  %9d iterations  %11d nodes  %8d infosets  %7.1f s  vs \
-                   uniform %+.4f@."
-                  k (Phantom_mccfr.touched t) (Phantom_mccfr.infosets t) !clock
-                  v;
-                rows :=
-                  Printf.sprintf "%s,%d,%d,%d,%.3f,%.6f,%s" name k
-                    (Phantom_mccfr.touched t) (Phantom_mccfr.infosets t) !clock
-                    v
-                    (match e with
-                    | Some e -> Printf.sprintf "%.8f" e
-                    | None -> "")
-                  :: !rows)
-              (log_checkpoints per_decade (budget j));
-            curves :=
-              { Plot.label = name; dashed = false; points = List.rev !points }
-              :: !curves)
+                let t =
+                  Phantom_mccfr.create ~seed ~abstraction ?baseline:v.baseline
+                    ~floor:v.floor ~linear_average:v.linear_average
+                    ?discount:v.discount b sampling
+                in
+                let rng = Rng.make (seed + 1) in
+                let clock = ref 0. and points = ref [] in
+                Format.printf "@.%s@." name;
+                List.iter
+                  (fun k ->
+                    let t0 = Unix.gettimeofday () in
+                    Phantom_mccfr.run t (k - Phantom_mccfr.iterations t);
+                    clock := !clock +. Unix.gettimeofday () -. t0;
+                    let pi = Phantom_mccfr.average t in
+                    let v = versus b rng pi games in
+                    let e =
+                      if exact then begin
+                        let t0 = Unix.gettimeofday () in
+                        let e = Phantom.exploitability ~domains b pi in
+                        Format.printf "    exploitability %.6f (%.1f s)@." e
+                          (Unix.gettimeofday () -. t0);
+                        points := (Phantom_mccfr.touched t, e) :: !points;
+                        Some e
+                      end
+                      else None
+                    in
+                    Format.printf
+                      "  %9d iterations  %11d nodes  %8d infosets  %7.1f s  vs \
+                       uniform %+.4f@."
+                      k (Phantom_mccfr.touched t) (Phantom_mccfr.infosets t)
+                      !clock v;
+                    rows :=
+                      Printf.sprintf "%s,%d,%d,%d,%.3f,%.6f,%s" name k
+                        (Phantom_mccfr.touched t) (Phantom_mccfr.infosets t)
+                        !clock v
+                        (match e with
+                        | Some e -> Printf.sprintf "%.8f" e
+                        | None -> "")
+                      :: !rows)
+                  (match at with
+                  | [] -> log_checkpoints per_decade (budget j)
+                  | ks -> List.sort_uniq compare ks);
+                curves :=
+                  {
+                    Plot.label = name;
+                    dashed = false;
+                    points = List.rev !points;
+                  }
+                  :: !curves)
+              variants)
           kinds)
       chosen;
     Option.iter
@@ -166,9 +237,8 @@ let cmds =
             & opt (list (enum abstractions)) [ Phantom.Perfect ]
             & info [ "abstraction" ] ~docv:"LIST"
                 ~doc:
-                  "perfect, fosf, foi, fos, foe: the \
-                   imperfect-recall                    abstractions of Lanctot \
-                   et al. (2012).")
+                  "perfect, fosf, foi, fos, foe: the imperfect-recall \
+                   abstractions of Lanctot et al. (2012).")
         $ Arg.(
             value
             & opt (list positive) [ 100_000 ]
@@ -177,6 +247,11 @@ let cmds =
         $ Arg.(
             value & opt positive 2
             & info [ "per-decade" ] ~docv:"K" ~doc:"Checkpoints per decade.")
+        $ Arg.(
+            value
+            & opt (list positive) []
+            & info [ "at" ] ~docv:"LIST"
+                ~doc:"Explicit checkpoints, in place of the log schedule.")
         $ Arg.(
             value & flag
             & info [ "exact" ]
@@ -190,6 +265,33 @@ let cmds =
             & opt positive (Domain.recommended_domain_count ())
             & info [ "domains" ] ~docv:"D" ~doc:"Domains for the best response.")
         $ Arg.(value & opt int 1 & info [ "seed" ] ~docv:"S" ~doc:"Seed.")
+        $ Term.(
+            term_result ~usage:true
+              (const (fun bits specs ->
+                   List.fold_right
+                     (fun spec acc ->
+                       Result.bind acc (fun vs ->
+                           Result.map
+                             (fun v -> v :: vs)
+                             (Arg.conv_parser (variant bits) spec)))
+                     specs (Ok []))
+              $ Arg.(
+                  value & opt positive 22
+                  & info [ "baseline-bits" ] ~docv:"B"
+                      ~doc:"History baselines live in a table of 2^B slots.")
+              $ Arg.(
+                  value
+                  & opt (list string) [ "plain" ]
+                  & info [ "variants" ] ~docv:"LIST"
+                      ~doc:
+                        "Sampler variants, parts joined by '/': plain, \
+                         infoset:R or history:R (VR-MCCFR baselines, Schmid et \
+                         al. 2019, learned with rate R), rmplus (regrets \
+                         floored at zero), lin (average weighted by \
+                         iteration), linear:K or dcfr:K (every K iterations \
+                         discount as linear CFR or DCFR(1.5, 0, 2)). NAME=SPEC \
+                         sets the label. Example: \
+                         os=plain,vr+=history:0.5/rmplus/lin.")))
         $ Arg.(
             value
             & opt (some string) None
