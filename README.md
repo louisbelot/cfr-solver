@@ -1000,6 +1000,73 @@ what makes that order well defined. Same NashConv to twelve digits; eight-card
 three-player Leduc went from 1.17 s to 0.028 s and four-player Leduc from
 204 s to 12.4 s. The old version is kept in the tests as a reference and the
 two are compared on random profiles.
+### Baselines with three players
+
+`Multi_mccfr.create ?baseline ?pooled` adds the VR-MCCFR history baselines
+of the two-player samplers (see "Baselines in the generic samplers") to the
+n-player external sampler. The two-player
+version stores one baseline per tree edge as player 0's utility, which only
+works because the game is zero-sum. Here a slot holds a vector, one
+baseline per player, and a pass can learn it two ways. With `pooled:false`
+(`vr-own`) the traverser's pass corrects and learns only the traverser's own
+component, so each component sees one update per iteration. With
+`pooled:true` (`vr-pooled`) every pass carries the whole value vector up the
+tree: at the traverser's own nodes it is the strategy-weighted sum of the
+children's vectors, at sampled nodes each component gets its own correction
+`sum_c p(c) b_j(c) + u_j(a) - b_j(a)`, and every component is learned on
+every pass, three times as many updates. Every component of the vector is an
+unbiased estimate of that player's value under the current profile (the
+traverser enumerates exactly, everything sampled is corrected before it is
+learned), so the extra updates cost no bias.
+
+Two checks hold it in place. On a two-player game lifted with
+`Multi.Of_game`, pooled baselines reproduce `Mccfr`'s baselined external
+sampling bit for bit (Kuhn and Leduc at rate 0.5, Leduc with the running
+mean, vanilla and DCFR weighting): player 1's component is exactly the
+negation of player 0's, which is the single zero-sum baseline. And the
+n-player exact-increment test walks three-player Kuhn once per player,
+computes each regret slot's expected increment `pi_-i(h) (v_i(ha) - v_i(h))`
+and each strategy-sum slot's under the current profile, and checks 20,000
+sampled passes from a warmed-up solver against it, for plain sampling, own
+baselines, pooled baselines and the pooled running mean: every slot within
+five standard errors.
+
+The gain is smaller than with two players. NashConv on three-player Leduc,
+mean of 3 seeds:
+
+| nodes touched | es | vr-own | vr-pooled | vr-mean |
+|---|---:|---:|---:|---:|
+| 10^7 | 0.358 | 0.279 | 0.273 | 0.277 |
+| 3x10^7 | 0.156 | 0.112 | 0.114 | 0.117 |
+| 10^8 | 0.0805 | 0.0573 | 0.0540 | 0.0595 |
+| 3x10^8 | 0.0467 | 0.0350 | 0.0358 | 0.0379 |
+| 10^9 | 0.0304 | 0.0280 | 0.0268 | 0.0268 |
+
+![NashConv by nodes touched in three-player Leduc, with and without baselines](docs/leduc3-vr.svg)
+
+```
+$ cfr-solver multi-es -g leduc3 -r es,vr-own,vr-pooled,vr-mean -b 1000000000 --start 10000000 --seeds 3 --csv docs/leduc3-vr.csv --svg docs/leduc3-vr.svg
+```
+
+By nodes touched the baselines are 1.3x to 1.5x ahead between 10^7 and
+3x10^8 nodes and only 1.13x at 10^9. Pooling lowers the measured variance
+(below) but barely shows in NashConv. A baselined node costs 1.5x to 1.7x a plain one
+(25.4 s for plain sampling over 10^9 nodes, 37.6 s own, 42.9 s pooled and 56.0 s for the running mean, whose count array is one more memory stream). Given the CPU of pooled baselines, plain external sampling
+touches about 1.7x the nodes; reading its curve there, the baselines still win at 10^8 nodes
+(0.054 against about 0.065), are about level at 3x10^8, and lose at 10^9
+(0.027 against about 0.025).
+
+Where does the variance sit? Summing the per-slot variance of a pass's
+regret increments over all slots, from a solver warmed up for 2,000
+iterations (2,000 passes per player): three-player Kuhn goes from 4.03
+without baselines to 3.74 (own) and 3.49 (pooled), and three-player Leduc
+with two ranks from 956 to 889 and 545. With 20,000 warmup iterations the
+Leduc numbers are 651, 555 and 535. In Kuhn every chance event is the deal
+at the root, and an infoset's regret increment depends on which of its
+histories the deal picked. A baseline corrects values below the sampled
+outcome, not the choice of history inside an infoset, so that part of the
+variance stays. Leduc has the public card in the middle of the tree, which
+is where the baselines have something to remove.
 
 ### Without the tree
 
@@ -3413,8 +3480,80 @@ in wall time the baselines still win by about 1.4x.
 
 On Liar's dice (one six-sided die each, wild ones) the gain is small: 0.156
 to 0.128 for outcome sampling and 0.0069 to 0.0065 for external sampling at
-10^6 iterations, 3 seeds. The only chance node is the roll at the root; I
-have not yet found out where the rest of the variance sits.
+10^6 iterations, 3 seeds. The only chance node is the roll at the root,
+and that is most of the answer: an infoset's regret increment depends on
+which of its histories the roll picked, and a baseline only corrects values
+below a sampled outcome, never that choice (three-player Kuhn, which has the
+same shape, shows it in numbers under "Baselines with three players").
+
+### What the eager order estimates
+
+The eager order is biased, but the bias has a closed form. Take a node where
+outcome c is sampled with probability s(c) (the chance or opponent
+probability, or the exploration policy q at the traverser's own node in
+outcome sampling), stored baselines b(c), true child values v(c) and a
+constant rate r. Updating b(a) before using it turns each sampled outcome's
+corrected value into, in expectation,
+
+```
+E[x(c)] = b(c) + (1 - r + r s(c)) (v(c) - b(c))
+```
+
+instead of `v(c)`. So eager is a shrinkage estimator: it pulls every child
+value toward its baseline by the factor `r (1 - s(c))`, more for rare
+outcomes, and the variance falls with it. The test `eager es matches the
+shrunk expectation` (and the outcome-sampling twin) builds that expectation
+exactly over Leduc's tree, from the same stored baselines the sampler holds,
+and checks 4,000 (es) or 20,000 (os) sampled regret increments against it:
+every slot lands within five standard errors, while the same samples miss the
+unbiased expectation. The phantom sampler differs in one detail: it takes the
+baseline expectation `sum_c sigma(c) b(c)` before the update, so its shrink
+factor is `1 - r` for every outcome. A scratch build that recomputes the
+expectation after the update (the generic sampler's way) got 0.0073, 0.00052
+and 5.1e-5 on 2x3-3 at 10^4, 10^5 and 10^6 iterations (6 seeds), between
+eager and late early on and ahead of both at 10^6, so that detail is not what
+makes eager work.
+
+The trade is lower variance for a bias proportional to `v - b`, and `v - b`
+is large while the baselines are young. That predicts a crossover, and both
+games show one. Mean exploitability, 8 seeds on Leduc with outcome sampling
+and plain regret matching, rate 0.5:
+
+| | 10^3 | 10^4 | 10^5 | 10^6 | 10^7 |
+|---|---:|---:|---:|---:|---:|
+| no baseline | 1.967 | 0.828 | 0.267 | 0.0629 | 0.0175 |
+| late | 1.846 | 0.621 | 0.106 | 0.0190 | 0.0054 |
+| eager | 1.690 | 0.594 | 0.112 | 0.0279 | 0.0081 |
+| late, running mean | 1.884 | 0.592 | 0.098 | 0.0211 | 0.0059 |
+| eager, running mean | 1.806 | 0.562 | 0.091 | 0.0210 | 0.0059 |
+
+and on phantom 2x3-3 (6 seeds, regret matching+ with linear averaging,
+history baselines with rate 0.5):
+
+| | 10^3 | 10^4 | 10^5 | 10^6 |
+|---|---:|---:|---:|---:|
+| late | 0.169 | 0.0305 | 0.00143 | 7.0e-5 |
+| eager | 0.159 | 0.0044 | 0.00018 | 7.2e-5 |
+
+On Leduc eager leads until about 10^4 iterations and loses from 10^5 on. On
+2x3-3 it is 7x and 8x ahead at 10^4 and 10^5, and the two meet at 10^6, with
+the share of history lookups that find no baseline down from 9% to 0.3%.
+Full 3x3 has about 12 million infoset-history pairs, so 10^7 iterations is
+still the early regime, which is where the README's phantom tables were
+measured. The rate does not move the Leduc result: at 10^7, late sits between
+0.0050 and 0.0057 and eager between 0.0074 and 0.0087 for every rate from
+0.05 to 1. Regret matching+ does not flip it either (10^6 iterations: late
+0.0189, eager 0.0215 with CFR+; 0.0197 and 0.0268 with linear CFR).
+
+`Mccfr.Mean` makes the rate 1/k on a slot's k-th update, so the baseline is
+the plain mean of every value it has seen and the eager shrink factor
+`(1 - s(c)) / k` dies out: biased early, when shrinking pays, unbiased in the
+limit. On Leduc it is the best baseline from 10^3 to 10^5 and ties late
+running-mean at 10^7; with external sampling at 3x10^6 iterations (8 seeds)
+eager running-mean gets 0.00439 against 0.00461 for late and 0.00513 for
+eager at rate 0.5. A stale mean is a worse control variate than a recent
+average once the strategy settles (late running-mean 0.0059 against 0.0054
+for late at rate 0.5), so `Rate` stays the default for the late order.
 
 ## Card abstraction
 
