@@ -241,8 +241,14 @@ let sample game chosen budget start seeds csv svg =
       (fun path ->
         Plot.loglog
           ~title:
-            (Printf.sprintf "%s: external sampling against full-tree DCFR"
-               G.name)
+            (Printf.sprintf "%s: external sampling%s" G.name
+               (if
+                  List.exists
+                    (fun (_, s) ->
+                      match s with Tree _ -> true | Sampled _ -> false)
+                    chosen
+                then " against full-tree CFR"
+                else ""))
           ~xlabel:"nodes touched" ~ylabel:"nash conv"
           (List.map
              (fun (name, rows, _) ->
