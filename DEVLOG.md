@@ -3756,3 +3756,94 @@ Next: the size gap with Lanctot et al. (their code, or the FOS definition
 that makes FOS bigger than FOI), CFR+ style regret floors and linear
 averaging for outcome sampling on the full game, and depth-limited search on
 phantom tic-tac-toe (Sustr et al.'s Monte Carlo continual resolving uses it).
+
+## 2026-12-04: variance-reduced outcome sampling
+
+Outcome sampling on phantom tic-tac-toe got the levers that made full-width
+CFR fast, plus control variates, and every variant is scored with the exact
+best response.
+
+- `Phantom_mccfr` runs outcome sampling in the baseline-corrected form of
+  VR-MCCFR (Schmid et al. 2019). A node returns an estimate of its value
+  instead of the old suffix-weighted tail: the sampled action a gets
+  `b(a) + (u(a) - b(a)) / q(a)`, the others `b(c)`, and the node's value is
+  the sigma-weighted sum. Regrets add `w (u(c) - u)` with w the opponent's
+  reach over the sampling reach. With b = 0 this is the old sampler; on 2x3-3
+  and 1x5-3 it reproduces the old exploitability to 12 digits after 20,000
+  iterations from the same seed (the comparison ran against a copy of the old
+  module). On 2x2-2 the two drift apart after a few thousand iterations, and
+  on 3x3 seed 1 now gives 0.0667 at 10^7 instead of 0.0651: the two forms
+  round differently, and a regret that rounds to +1e-17 instead of -1e-17
+  flips regret matching from pure to mixed.
+- Baselines are learned running averages, `b <- b + r (u - b)` after each
+  visit to the sampled action, stored as player 0's utility so both
+  traversals share them. `Infoset r` keeps them beside the regrets.
+  `History { rate; bits }` keys them on the history, which in phantom
+  tic-tac-toe is the pair of attempt sequences (`Phantom.history`), hashed
+  into 2^bits tagged slots. A collision evicts a slot; a stale or wrong
+  baseline costs variance but never bias, so a bounded table is safe.
+- Regret floors (`~floor:0.` is regret matching+), linear averaging, and
+  epoch discounting: every K iterations one step of the DCFR rule with K
+  iterations as the unit (`linear K` is Pluribus's Linear MCCFR, `dcfr K` is
+  (1.5, 0, 2)).
+- `estimate` draws one frozen root estimate from a separate RNG stream, with
+  or without the baseline, without touching regrets, sums or baselines.
+- The `phantom` command takes `--variants`, specs like
+  `vr dcfr=history:0.5/dcfr:10000`, so one run compares several on one chart,
+  and `--at` for explicit checkpoints.
+
+What did not work: information-set baselines. On 2x3-3 (four seeds) they
+were level with plain outcome sampling after 20,000 iterations and four times
+worse after 200,000 (0.0084 against 0.0020). The value under an information
+set depends on the opponent's hidden marks, so the baseline is a poor
+predictor and the correction adds variance. History baselines on the same
+board: 0.0062 at 20,000 and 0.0006 at 200,000 (rate 0.5), and with regret
+matching+ and linear averaging 0.00175 and 0.00007. A rate of 1 (last value
+seen) was worse than 0.5; 0.05 and 0.2 were in between. 2x3-3 is a drawn
+game with almost no variance at equilibrium, so DCFR steps every 1,000
+iterations solve it outright and the board says little about the 3x3 game.
+
+Variance, abrupt 2x3 after 20,000 iterations (seed 5, 2^16 slots): frozen
+root estimates have variance 2.43 without the baseline and 0.0001 with it.
+At 2,000 iterations the ratio swings between 1.3x and 500x with the seed and
+table size, because the current strategy is still jumping and the baselines
+trail it. On 2x3-2, where player 0 wins every history, the baseline learns
+the exact values and the estimate has zero variance, the case Davis, Schmid
+and Bowling (2020) build their zero-variance baselines around.
+
+3x3 classical, seed 1, 2^24 slots, exact exploitability:
+
+| | 10^6 | 3x10^6 | 10^7 | 3x10^7 | s at 3x10^7 |
+|---|---:|---:|---:|---:|---:|
+| os | 0.2073 | 0.1265 | 0.0667 | 0.0363 | 156 |
+| os linear:10000 | 0.1908 | 0.1084 | 0.0365 | 0.0252 | 205 |
+| vr | 0.1866 | 0.0940 | 0.0478 | 0.0206 | 196 |
+| vr rm+ lin | 0.1738 | 0.0726 | 0.0197 | 0.0093 | 246 |
+| vr linear:10000 | 0.1355 | 0.0737 | 0.0179 | 0.0105 | 215 |
+| vr dcfr:10000 | 0.1295 | 0.0462 | 0.0112 | 0.0072 | 254 |
+
+Without the baseline, regret matching+ with linear averaging was worse than
+plain at 10^6 (0.2777), and so were DCFR steps every 1,000, 10,000 and
+100,000 iterations (0.2540, 0.2483, 0.2232). Linear steps helped a little
+(0.1678 at every 1,000). With history baselines every variant is ahead from
+the first checkpoint. Seeds 2 and 3 at 10^7: os 0.0635 and 0.0675, vr dcfr 0.0122 and 0.0128.
+
+Abrupt 3x3 with vr dcfr:10000: 0.1204 at 10^6, 0.0444 at 10^7, 0.0262 at
+3x10^7 (289 s), against 0.1808, 0.0850 and 0.0417 (193 s) for plain outcome
+sampling. About 1.6x where the classical game got 5x. My guess, not yet
+tested: the abrupt game has 36% more histories and much longer failure
+chains, so more of the sampled histories are seen once or twice and their
+baselines are still near zero. A table-size sweep would tell.
+
+Checks: the frozen estimator's mean is within four standard errors of the
+exact value of the current strategy (an exhaustive walk) for both players,
+with and without baselines; history baselines cut variance more than 100x on
+abrupt 2x3; zero variance on 2x3-2; frozen estimates leave a run identical to
+a twin that never called them; and on 2x3-3 at 20,000 iterations VR with
+regret matching+ beats plain by 5x, DCFR steps by 10x and linear steps by 3x.
+The full suite (569 tests) passes in 209 s.
+
+Next: Monte Carlo continual resolving on phantom tic-tac-toe with the VR
+sampler inside the resolver, predictive baselines (Davis et al. 2020) that
+re-estimate a history's value under the new strategy instead of averaging
+old ones, and the Lanctot et al. size gap.
