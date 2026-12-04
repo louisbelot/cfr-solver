@@ -27,6 +27,7 @@ type variant = {
   floor : float;
   linear_average : bool;
   discount : Phantom_mccfr.discount option;
+  eager : bool option;
 }
 
 let plain =
@@ -37,6 +38,7 @@ let plain =
     floor = neg_infinity;
     linear_average = false;
     discount = None;
+    eager = None;
   }
 
 let variant bits =
@@ -45,6 +47,9 @@ let variant bits =
     | [ "plain" ] -> Ok v
     | [ "rmplus" ] -> Ok { v with floor = 0. }
     | [ "lin" ] -> Ok { v with linear_average = true }
+    | [ "late" ] -> Ok { v with eager = Some false }
+    | [ "predictive" ] ->
+        Ok { v with baseline = Some (Phantom_mccfr.Predictive { bits }) }
     | [ kind; x ] -> (
         match (kind, float_of_string_opt x, int_of_string_opt x) with
         | "infoset", Some r, _ ->
@@ -139,10 +144,22 @@ let run b abrupt sizes chosen kinds budgets per_decade at exact games domains
                 let t =
                   Phantom_mccfr.create ~seed ~abstraction ?baseline:v.baseline
                     ~floor:v.floor ~linear_average:v.linear_average
-                    ?discount:v.discount b sampling
+                    ?discount:v.discount ?eager:v.eager b sampling
                 in
                 let rng = Rng.make (seed + 1) in
                 let clock = ref 0. and points = ref [] in
+                let last = ref (Phantom_mccfr.table t) in
+                let missed () =
+                  let s = Phantom_mccfr.table t and p = !last in
+                  last := s;
+                  let l = s.lookups - p.lookups in
+                  if l = 0 then None
+                  else
+                    Some
+                      ( float_of_int (s.misses - p.misses) /. float_of_int l,
+                        float_of_int (s.evictions - p.evictions)
+                        /. float_of_int l )
+                in
                 Format.printf "@.%s@." name;
                 List.iter
                   (fun k ->
@@ -162,18 +179,25 @@ let run b abrupt sizes chosen kinds budgets per_decade at exact games domains
                       end
                       else None
                     in
+                    let m = missed () in
                     Format.printf
                       "  %9d iterations  %11d nodes  %8d infosets  %7.1f s  vs \
-                       uniform %+.4f@."
+                       uniform %+.4f%s@."
                       k (Phantom_mccfr.touched t) (Phantom_mccfr.infosets t)
-                      !clock v;
+                      !clock v
+                      (match m with
+                      | Some (miss, evict) ->
+                          Printf.sprintf "  misses %.4f  evictions %.4f" miss
+                            evict
+                      | None -> "");
+                    let opt f = function Some x -> f x | None -> "" in
                     rows :=
-                      Printf.sprintf "%s,%d,%d,%d,%.3f,%.6f,%s" name k
+                      Printf.sprintf "%s,%d,%d,%d,%.3f,%.6f,%s,%s,%s" name k
                         (Phantom_mccfr.touched t) (Phantom_mccfr.infosets t)
                         !clock v
-                        (match e with
-                        | Some e -> Printf.sprintf "%.8f" e
-                        | None -> "")
+                        (opt (Printf.sprintf "%.8f") e)
+                        (opt (fun (x, _) -> Printf.sprintf "%.6f" x) m)
+                        (opt (fun (_, x) -> Printf.sprintf "%.6f" x) m)
                       :: !rows)
                   (match at with
                   | [] -> log_checkpoints per_decade (budget j)
@@ -192,7 +216,7 @@ let run b abrupt sizes chosen kinds budgets per_decade at exact games domains
       (fun path ->
         write_file path
           (String.concat "\n"
-             ("sampling,iterations,nodes,infosets,seconds,vs_uniform,exploitability"
+             ("sampling,iterations,nodes,infosets,seconds,vs_uniform,exploitability,misses,evictions"
             :: List.rev !rows)
           ^ "\n"))
       csv;
@@ -278,7 +302,9 @@ let cmds =
               $ Arg.(
                   value & opt positive 22
                   & info [ "baseline-bits" ] ~docv:"B"
-                      ~doc:"History baselines live in a table of 2^B slots.")
+                      ~doc:
+                        "History and predictive baselines live in a table of \
+                         2^B slots.")
               $ Arg.(
                   value
                   & opt (list string) [ "plain" ]
@@ -286,11 +312,14 @@ let cmds =
                       ~doc:
                         "Sampler variants, parts joined by '/': plain, \
                          infoset:R or history:R (VR-MCCFR baselines, Schmid et \
-                         al. 2019, learned with rate R), rmplus (regrets \
-                         floored at zero), lin (average weighted by \
-                         iteration), linear:K or dcfr:K (every K iterations \
-                         discount as linear CFR or DCFR(1.5, 0, 2)). NAME=SPEC \
-                         sets the label. Example: \
+                         al. 2019, learned with rate R), predictive (history \
+                         baselines set to the value under the updated \
+                         strategy, Davis et al. 2020), late (learned baselines \
+                         updated after the sample that used them instead of \
+                         before), rmplus (regrets floored at zero), lin \
+                         (average weighted by iteration), linear:K or dcfr:K \
+                         (every K iterations discount as linear CFR or \
+                         DCFR(1.5, 0, 2)). NAME=SPEC sets the label. Example: \
                          os=plain,vr+=history:0.5/rmplus/lin.")))
         $ Arg.(
             value
