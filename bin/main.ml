@@ -6,6 +6,7 @@ let games = Catalog.games
 type algorithm =
   | Full of Cfr.algorithm
   | Sampled of Mccfr.sampling
+  | Baselined of Mccfr.sampling
   | Entropic of { eta : float; optimistic : bool }
 
 let algorithms =
@@ -19,6 +20,7 @@ let algorithms =
   ]
 
 let modern = [ Full Cfr.dcfr_plus; Full Cfr.pcfr_plus; Full Cfr.pdcfr_plus ]
+let baselined = [ Baselined External; Baselined Mccfr.outcome ]
 
 let short_name = function
   | Full a when a = Cfr.dcfr -> "dcfr"
@@ -27,6 +29,8 @@ let short_name = function
   | Full a -> Cfr.algorithm_name a
   | Sampled External -> "es"
   | Sampled (Outcome _) -> "os"
+  | Baselined External -> "vr-es"
+  | Baselined (Outcome _) -> "vr-os"
   | Entropic { eta; optimistic } ->
       Printf.sprintf "%s:%g" (if optimistic then "oftrl" else "ftrl") eta
 
@@ -68,10 +72,12 @@ let solver ?(par = serial) (module G : Game.S) seed = function
         average = (fun () -> D.average_strategy t);
         current = (fun () -> D.current_strategy t);
       }
-  | Sampled sampling when par.domains = 1 ->
+  | (Sampled sampling | Baselined sampling) as a when par.domains = 1 ->
       let module M = Mccfr.Make (G) in
+      let baseline = match a with Baselined _ -> Some 0.5 | _ -> None in
       let t =
-        M.create ~seed ~weighting:par.weighting ~interval:par.batch sampling
+        M.create ~seed ~weighting:par.weighting ~interval:par.batch ?baseline
+          sampling
       in
       {
         run = M.run t;
@@ -80,6 +86,7 @@ let solver ?(par = serial) (module G : Game.S) seed = function
         average = (fun () -> M.average_strategy t);
         current = (fun () -> M.current_strategy t);
       }
+  | Baselined _ -> invalid_arg "baselines run on one domain"
   | Sampled sampling ->
       let module P = Parallel.Make (G) in
       let t =
@@ -97,10 +104,11 @@ let solver ?(par = serial) (module G : Game.S) seed = function
 let describe par = function
   | Full a -> Cfr.algorithm_name a
   | Entropic _ as a -> short_name a
-  | Sampled s ->
+  | (Sampled s | Baselined s) as a ->
       String.concat ""
         [
           Mccfr.sampling_name s;
+          (match a with Baselined _ -> " with history baselines" | _ -> "");
           (match par.weighting with
           | Vanilla -> ""
           | w -> " weighted as " ^ Cfr.algorithm_name w);
@@ -262,6 +270,12 @@ let play game iterations hands seat seed =
       !total
       (!total /. float !played)
 
+let solve game algorithm seed par =
+  match algorithm with
+  | Baselined _ when par.domains > 1 ->
+      fun _ _ _ _ -> Error (`Msg "vr-es and vr-os run on one domain")
+  | _ -> solve game algorithm seed par
+
 let compare_algorithms game algos current seed iterations csv svg =
   let (module G : Game.S) = List.assoc game games in
   let module B = Best_response.Make (G) in
@@ -339,7 +353,8 @@ let compare_algorithms game algos current seed iterations csv svg =
              (fun (a, rows, _, _) ->
                {
                  Plot.label = short_name a;
-                 dashed = (match a with Sampled _ -> true | _ -> false);
+                 dashed =
+                   (match a with Sampled _ | Baselined _ -> true | _ -> false);
                  points = rows;
                })
              runs)
@@ -676,7 +691,9 @@ let game =
         ~doc:(Printf.sprintf "Game to solve: %s." (String.concat ", " names)))
 
 let named =
-  let known = List.map (fun a -> (short_name a, a)) (algorithms @ modern) in
+  let known =
+    List.map (fun a -> (short_name a, a)) (algorithms @ modern @ baselined)
+  in
   let parse s =
     match (List.assoc_opt s known, String.split_on_char ':' s) with
     | Some a, _ -> Ok a
@@ -698,9 +715,10 @@ let algorithm =
            beta 0, gamma 2), dcfr+ (alpha 1.5, gamma 4, negative regrets \
            clipped), pcfr+ (predictive CFR+, quadratic averaging), pdcfr+ \
            (predictive DCFR+, alpha 2.3, gamma 5), es (external-sampling \
-           MCCFR), os (outcome-sampling MCCFR, exploration 0.6), or oftrl:ETA \
-           and ftrl:ETA (optimistic and plain FTRL with the dilated entropy \
-           regularizer and step size ETA).")
+           MCCFR), os (outcome-sampling MCCFR, exploration 0.6), vr-es and \
+           vr-os (the same with learned history baselines, VR-MCCFR), or \
+           oftrl:ETA and ftrl:ETA (optimistic and plain FTRL with the dilated \
+           entropy regularizer and step size ETA).")
 
 let seed =
   Arg.(
