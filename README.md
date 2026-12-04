@@ -539,7 +539,13 @@ the rewrite reproduces the old sampler's exploitability to 12 digits after
 20,000 iterations from the same seed.
 
 The baseline is learned: after each visit, `b <- b + 0.5 (u - b)` for the
-sampled action. Keyed on the information set it barely helped at first and
+sampled action. By default this update runs before the node uses b, so the
+sample corrects against a baseline that already moved halfway toward it.
+That breaks the "fixed before the sample" condition: the training estimate is
+biased, by an amount proportional to how far b is from the true value, so
+the bias fades as the baselines converge. The next section measures this
+against the textbook order. Frozen estimates (`estimate`) never update b and
+stay exactly unbiased. Keyed on the information set it barely helped at first and
 then hurt (2x3-3, mean exploitability over four seeds: 0.0172 against 0.0195
 for plain after 20,000 iterations, 0.0084 against 0.0020 after 200,000),
 because the value behind an
@@ -585,6 +591,80 @@ history baseline with DCFR steps 0.0122 and 0.0128. Under the abrupt rules
 the gain is smaller. The same variant gets 0.1204, 0.0444 and 0.0262 at
 10^6, 10^7 and 3x10^7 against plain's 0.1808, 0.0850 and 0.0417, in 289 s
 instead of 193 s.
+
+### Predictive baselines and the update order
+
+Davis, Schmid and Bowling (2020) replace the running average with a
+predictive baseline. On the way back up, after a node's regrets change, the
+solver recomputes that node's strategy and sends up a second value: the
+estimate under the updated strategy, with the sampled child's own predicted
+value and the stored baselines for the rest. That value replaces the
+baseline of the parent's sampled action outright. A baseline equal to the
+true value gives an estimate with no variance, and the paper proves the
+predictive update gets there under public outcome sampling once every
+outcome has been sampled. `Predictive { bits }` keys it on the history
+table like `History`, and the `predictive` variant part selects it.
+
+Three ways to learn a history baseline, regret matching+ with linear
+averaging, mean exploitability over six seeds after 50,000 iterations:
+
+| | 2x3-3 | abrupt 2x3-3 |
+|---|---:|---:|
+| eager average (the default) | 0.00043 | 0.0678 |
+| late average (`late`) | 0.00335 | 0.1034 |
+| predictive | 0.00114 | 0.0892 |
+| no baseline | 0.00261 | 0.1532 |
+
+"Eager" is the order the solver has used since baselines went in: update b,
+then correct against it. "Late" is the textbook order, which keeps every
+training estimate unbiased. On 2x3-3 the unbiased average is worse than no
+baseline at all. Predictive is 3x better than late. Eager wins by another
+2.6x. Writing the eager estimate out explains it: with rate r the sampled
+action's correction becomes `(r + (1 - r)/q) (u - b)` instead of
+`(u - b)/q`, so the importance weight that blows up the variance is shrunk
+toward 1, and the price is a bias proportional to `u - b` that goes away as
+the baselines converge. Running predictive in the eager order drops the
+importance weight entirely and was 4x worse than predictive (2x3-3: 0.0047),
+so `create` rejects that combination.
+
+On full 3x3, one seed:
+
+| | 10^6 | 3x10^6 | 10^7 |
+|---|---:|---:|---:|
+| eager average, rm+ lin | 0.1383 | 0.0653 | 0.0267 |
+| late average, rm+ lin | 0.2528 | 0.1559 | 0.0585 |
+| predictive, rm+ lin | 0.2198 | 0.1295 | 0.0448 |
+| predictive, dcfr:10000 | 0.1888 | 0.1039 | 0.0338 |
+
+These ran with the default 2^22-slot table; the eager average with DCFR
+steps got 0.0112 at 10^7 with 2^24 slots in the table above. The order holds
+at full size: predictive beats the unbiased average and the eager average
+beats both. On these boards the lower variance is worth more than the bias,
+which is real (the generic sampler's tests catch it) but shrinks as the
+baselines converge.
+
+Why do abrupt rules gain less? My guess was that the abrupt game's longer
+failure chains leave more sampled histories seen for the first time, with
+baselines still at zero. The solver now counts table lookups, misses (a slot
+that holds another history or nothing) and evictions, and the `phantom`
+command prints both rates per checkpoint. Share of lookups between 3x10^6
+and 10^7 iterations that missed, with the eager average and DCFR steps:
+
+| slots | 3x3 misses | evictions | abrupt misses | evictions |
+|---|---:|---:|---:|---:|
+| 2^16 | 0.263 | 0.263 | 0.218 | 0.218 |
+| 2^18 | 0.189 | 0.189 | 0.154 | 0.154 |
+| 2^20 | 0.122 | 0.122 | 0.100 | 0.099 |
+| 2^22 | 0.068 | 0.060 | 0.067 | 0.055 |
+| 2^24 | 0.044 | 0.019 | 0.052 | 0.019 |
+| 2^26 | 0.037 | 0.005 | 0.047 | 0.005 |
+
+Misses minus evictions are histories never seen before: at 2^26, 3.2% of
+lookups on the classical board and 4.1% under abrupt rules. That gap is too
+small to explain the difference. The table size matters a lot below 2^24:
+abrupt 3x3 at 10^7 iterations reaches 0.0801 with 2^20 slots (plain outcome
+sampling: 0.0850), 0.0444 with 2^24 and 0.0411 with 2^26. So the table is
+not the limit either, and why abrupt rules gain less is still open.
 
 ## Playing the solver
 
@@ -3269,6 +3349,73 @@ upward. Discounting only the first 10,000 or 100,000 iterations, as Pluribus
 did early in training, came out the same as no discounting at 1 million.
 Outcome sampling shows the same pattern.
 
+## Baselines in the generic samplers
+
+`Mccfr.Make` takes `?baseline:r` for both samplers (`vr-es` and `vr-os` on
+the command line). The game tree is built up front, so the baselines need no
+hashing: `create` walks the tree once and gives every chance and decision
+node an offset into one flat array, one slot per action, and each
+traversal walks the mirror alongside the tree. Outcome sampling uses the same
+corrected values as the phantom sampler. External sampling only samples at
+chance and opponent nodes, so that is where the correction goes: a node
+returns `sum_c p(c) b(c) + u(a) - b(a)` for the sampled outcome a, and the
+traverser's own nodes still enumerate every action exactly. Baselines are
+stored as player 0's utility, so both traversals train the same table.
+
+The order of the update is a flag here too, and the default is the textbook
+one: correct first, then learn. That keeps each traversal's regret increment
+an unbiased estimate of the full-width increment, and the existing test that
+compares 20,000 sampled increments against the exact ones passes for both
+samplers on Kuhn and Leduc. With `~eager:true` the same test finds slots more
+than five standard errors off on Leduc for both samplers, which is the bias
+described above, measured. Eager is also worse on Leduc (3 seeds, 10^6
+iterations: 0.0256 against 0.0215 for outcome sampling, 0.0092 against 0.0070
+for external sampling).
+
+Mean exploitability over 4 seeds on Leduc, baselines with rate 0.5,
+discounts applied every iteration:
+
+| | 10^4 | 10^5 | 10^6 | 10^7 |
+|---|---:|---:|---:|---:|
+| os | 0.865 | 0.279 | 0.0683 | 0.0167 |
+| os + baselines | 0.660 | 0.107 | 0.0206 | 0.0055 |
+| os cfr+ | 0.775 | 0.322 | 0.1018 | 0.0324 |
+| os cfr+ + baselines | 0.379 | 0.067 | 0.0190 | 0.0070 |
+| os lcfr + baselines | 0.375 | 0.057 | 0.0183 | 0.0050 |
+| es | 0.148 | 0.043 | 0.0124 | 0.0041 |
+| es + baselines | 0.106 | 0.025 | 0.0072 | 0.0022 |
+| es cfr+ | 0.198 | 0.065 | 0.0220 | 0.0066 |
+| es cfr+ + baselines | 0.100 | 0.033 | 0.0109 | 0.0037 |
+
+Baselines cut outcome sampling's exploitability 3x at 10^6 and 10^7, and
+external sampling's about 1.8x. They also undo the damage CFR+ does to
+sampled regrets, which Schmid et al. (2019) reported as the first working
+MCCFR+: plain outcome sampling with CFR+ ends twice as exploitable as
+without, and with baselines it is ahead of baselines alone until somewhere
+between 10^6 and 10^7 iterations.
+Linear weighting with baselines is best for outcome sampling throughout.
+The learning rate barely matters: 0.1 and 0.5 land within 10% of each other
+at 10^6.
+
+![Leduc exploitability by nodes touched, with and without baselines](docs/leduc-vr.svg)
+
+```
+$ cfr-solver compare -g leduc --algorithms es,vr-es,os,vr-os -n 100000 --csv docs/leduc-vr.csv --svg docs/leduc-vr.svg
+```
+
+By nodes touched the gain holds: at 3.9x10^8 nodes, 0.0109 to 0.0033 for
+outcome sampling and 0.0053 to 0.0027 for external sampling. A baselined node
+costs more: 9.3 s against 5.5 s for external sampling and 13.9 s against
+11.0 s for outcome sampling over the same budget. Given 9.3 s, plain
+external sampling would touch about 6.6x10^8 nodes, and the slope of its
+last decade (exploitability falling as nodes^-0.55) puts it near 0.0039, so
+in wall time the baselines still win by about 1.4x.
+
+On Liar's dice (one six-sided die each, wild ones) the gain is small: 0.156
+to 0.128 for outcome sampling and 0.0069 to 0.0065 for external sampling at
+10^6 iterations, 3 seeds. The only chance node is the roll at the root; I
+have not yet found out where the rest of the variance sits.
+
 ## Card abstraction
 
 Real poker has too many hands to give each its own strategy, so solvers group
@@ -4025,6 +4172,11 @@ The tests check against numbers that come from outside this code:
   without baselines), history baselines cut the estimator's variance more
   than 100x on abrupt 2x3, and on 2x3-2, where every history has one value,
   the estimate has zero variance. Frozen estimates leave training untouched.
+  Predictive baselines pass the same unbiasedness and zero-variance checks.
+  The history table counts one lookup per node touched, never more evictions
+  than misses, and a 2^4-slot table evicts at least ten times as often as a
+  2^20 one. On 2x3-3 with regret matching+ the eager average beats the late
+  one by 3x and predictive beats late.
 - Local best response: never above the exact best response for 200 random
   Kuhn profiles and 20 each in Leduc and Goofspiel under three rollouts, equal
   to it for Kuhn's second player (who never moves twice), equal to it with the
@@ -4124,10 +4276,14 @@ The tests check against numbers that come from outside this code:
   traversal on each, and compares the mean change of every regret and
   strategy-sum entry with the exact expected change computed by a separate
   full-tree walk, within five standard errors. That runs for both samplers,
-  both players, on Kuhn and on Leduc. For entries that are rarely sampled the
-  standard error gets a floor from Var X <= max|X| E|X|.
+  both players, on Kuhn and on Leduc, with and without history baselines.
+  For entries that are rarely sampled the standard error gets a floor from
+  Var X <= max|X| E|X|. The same check must find a slot off by more than five
+  standard errors when the baselines are updated eagerly, for both samplers
+  on Leduc.
 - An exact identity: weighted by the current strategy, one traversal's regret
-  changes sum to zero at every infoset (qcheck, 200 random states per sampler).
+  changes sum to zero at every infoset (qcheck, 200 random states per sampler,
+  and for outcome sampling with eager and late baselines).
 - External sampling gets Kuhn under 0.01 exploitability in 20,000 iterations
   (mean of five seeds) and Leduc under 0.06 in 100,000, with the game values
   close to -1/18 and -0.0856.
