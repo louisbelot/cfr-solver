@@ -6,6 +6,22 @@ let sampling_name = function
   | External -> "es"
   | Outcome { epsilon } -> Printf.sprintf "os(%g)" epsilon
 
+type mirror = { off : int; kids : mirror array }
+
+let leaf = { off = -1; kids = [||] }
+
+let mirror root =
+  let next = ref 0 in
+  let rec go = function
+    | Tree.Terminal _ -> leaf
+    | Chance { children; _ } | Decision { children; _ } ->
+        let off = !next in
+        next := off + Array.length children;
+        { off; kids = Array.map go children }
+  in
+  let m = go root in
+  (m, !next)
+
 module Make (G : Game.S) = struct
   type t = {
     root : Tree.node;
@@ -18,21 +34,33 @@ module Make (G : Game.S) = struct
     weights : float array;
     ret : float array;
     width : int;
+    mirror : mirror;
+    base : float array;
+    rate : float;
+    eager : bool;
     mutable iterations : int;
     mutable passes : int;
     mutable touched : int;
   }
 
-  let create ?(seed = 1) ?(weighting = Cfr.Vanilla) ?(interval = 1) sampling =
+  let create ?(seed = 1) ?(weighting = Cfr.Vanilla) ?(interval = 1) ?baseline
+      ?(eager = false) sampling =
     (match sampling with
     | Outcome { epsilon } when not (epsilon > 0. && epsilon <= 1.) ->
         invalid_arg "Mccfr.create: epsilon must be in (0, 1]"
+    | _ -> ());
+    (match baseline with
+    | Some r when not (r > 0. && r <= 1.) ->
+        invalid_arg "Mccfr.create: baseline rate must be in (0, 1]"
     | _ -> ());
     if interval < 1 then invalid_arg "Mccfr.create: interval must be positive";
     if Cfr.predictive weighting then
       invalid_arg "Mccfr.create: predictive weighting";
     let tree = Tree.build (module G) in
     let height, width = Tree.shape tree.root in
+    let mirror, slots =
+      match baseline with Some _ -> mirror tree.root | None -> (leaf, 0)
+    in
     {
       root = tree.root;
       table = Table.create tree;
@@ -44,6 +72,10 @@ module Make (G : Game.S) = struct
       weights = Array.make (2 * (height + 1)) 1.;
       ret = [| 0. |];
       width;
+      mirror;
+      base = Array.make slots 0.;
+      rate = Option.value baseline ~default:0.;
+      eager;
       iterations = 0;
       passes = 0;
       touched = 0;
@@ -57,6 +89,7 @@ module Make (G : Game.S) = struct
       values = Array.copy t.values;
       weights = Array.copy t.weights;
       ret = [| 0. |];
+      base = Array.copy t.base;
     }
 
   let split ?(shared = false) t = clone shared (Rng.split t.rng) t
@@ -146,10 +179,109 @@ module Make (G : Game.S) = struct
           t.ret.(0) <- t.ret.(0) *. p
         end
 
+  let learn t m a u =
+    let k = m.off + a in
+    t.base.(k) <- t.base.(k) +. (t.rate *. (u -. t.base.(k)))
+
+  let sampled t m probs o n a u =
+    if t.eager then learn t m a u;
+    let v = ref (u -. t.base.(m.off + a)) in
+    for c = 0 to n - 1 do
+      v := !v +. (probs.(o + c) *. t.base.(m.off + c))
+    done;
+    if not t.eager then learn t m a u;
+    !v
+
+  let rec vr_external t i node m d =
+    t.touched <- t.touched + 1;
+    match node with
+    | Tree.Terminal u -> u
+    | Chance { probs; children } ->
+        let n = Array.length probs in
+        let a = Rng.pick t.rng probs 0 n in
+        sampled t m probs 0 n a
+          (vr_external t i children.(a) m.kids.(a) (d + 1))
+    | Decision { infoset; children } ->
+        let tab = t.table in
+        Table.refresh tab infoset t.passes;
+        let base = tab.offset.(infoset) and n = Array.length children in
+        if tab.player.(infoset) <> i then begin
+          for k = base to base + n - 1 do
+            tab.strategy_sum.(k) <- tab.strategy_sum.(k) +. tab.current.(k)
+          done;
+          let a = Rng.pick t.rng tab.current base n in
+          sampled t m tab.current base n a
+            (vr_external t i children.(a) m.kids.(a) (d + 1))
+        end
+        else begin
+          let row = d * t.width and v = ref 0. in
+          for a = 0 to n - 1 do
+            let x = vr_external t i children.(a) m.kids.(a) (d + 1) in
+            t.values.(row + a) <- x;
+            v := !v +. (tab.current.(base + a) *. x)
+          done;
+          let sign = Game.sign i in
+          for a = 0 to n - 1 do
+            let k = base + a in
+            tab.regret.(k) <-
+              tab.regret.(k) +. (sign *. (t.values.(row + a) -. !v))
+          done;
+          !v
+        end
+
+  let rec vr_outcome t i epsilon node m w =
+    t.touched <- t.touched + 1;
+    match node with
+    | Tree.Terminal u -> u
+    | Chance { probs; children } ->
+        let n = Array.length probs in
+        let a = Rng.pick t.rng probs 0 n in
+        sampled t m probs 0 n a
+          (vr_outcome t i epsilon children.(a) m.kids.(a) w)
+    | Decision { infoset; children } ->
+        let tab = t.table in
+        Table.refresh tab infoset t.passes;
+        let base = tab.offset.(infoset) and n = Array.length children in
+        if tab.player.(infoset) <> i then begin
+          for k = base to base + n - 1 do
+            tab.strategy_sum.(k) <-
+              tab.strategy_sum.(k) +. (w *. tab.current.(k))
+          done;
+          let a = Rng.pick t.rng tab.current base n in
+          sampled t m tab.current base n a
+            (vr_outcome t i epsilon children.(a) m.kids.(a) w)
+        end
+        else begin
+          let a =
+            if Rng.float t.rng < epsilon then Rng.int t.rng n
+            else Rng.pick t.rng tab.current base n
+          in
+          let p = tab.current.(base + a) in
+          let q = (epsilon /. float_of_int n) +. ((1. -. epsilon) *. p) in
+          let u = vr_outcome t i epsilon children.(a) m.kids.(a) (w /. q) in
+          if t.eager then learn t m a u;
+          let b c = t.base.(m.off + c) in
+          let corrected = b a +. ((u -. b a) /. q) in
+          let x c = if c = a then corrected else b c in
+          let v = ref 0. in
+          for c = 0 to n - 1 do
+            v := !v +. (tab.current.(base + c) *. x c)
+          done;
+          let sw = Game.sign i *. w in
+          for c = 0 to n - 1 do
+            tab.regret.(base + c) <- tab.regret.(base + c) +. (sw *. (x c -. !v))
+          done;
+          if not t.eager then learn t m a u;
+          !v
+        end
+
   let traverse t i =
-    (match t.sampling with
-    | External -> external_walk t i t.root 0
-    | Outcome { epsilon } -> outcome_walk t i epsilon t.root 0);
+    (match (t.sampling, t.rate > 0.) with
+    | External, false -> external_walk t i t.root 0
+    | Outcome { epsilon }, false -> outcome_walk t i epsilon t.root 0
+    | External, true -> ignore (vr_external t i t.root t.mirror 0)
+    | Outcome { epsilon }, true ->
+        ignore (vr_outcome t i epsilon t.root t.mirror 1.));
     t.passes <- t.passes + 1
 
   let iterate t =
