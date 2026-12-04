@@ -49,12 +49,71 @@ module Expected (G : Game.S) = struct
     in
     go G.root 1. 1. 1.;
     (regrets, sums)
+
+  let shrunk sigma i ~rate ~base sampling =
+    let regrets = Hashtbl.create 64 and next = ref 0 in
+    let shrink s = 1. -. rate +. (rate *. s) in
+    let slots n =
+      let off = !next in
+      next := off + n;
+      off
+    in
+    let sampled off c p x =
+      base.(off + c) +. (shrink p *. (x -. base.(off + c)))
+    in
+    let rec go h w =
+      match G.node h with
+      | Game.Terminal u -> u
+      | Chance outcomes ->
+          let off = slots (List.length outcomes) in
+          List.mapi
+            (fun c (q, h') -> q *. sampled off c q (go h' (w *. q)))
+            outcomes
+          |> List.fold_left ( +. ) 0.
+      | Decision { player; infoset; actions } ->
+          let n = List.length actions in
+          let off = slots n and probs = Strategy.probs sigma infoset ~n in
+          if player <> i then
+            List.mapi
+              (fun c (_, h') ->
+                probs.(c) *. sampled off c probs.(c) (go h' (w *. probs.(c))))
+              actions
+            |> List.fold_left ( +. ) 0.
+          else begin
+            let xs =
+              List.mapi
+                (fun c (_, h') ->
+                  let x = go h' w in
+                  match sampling with
+                  | Mccfr.External -> x
+                  | Outcome { epsilon } ->
+                      let q =
+                        (epsilon /. float_of_int n)
+                        +. ((1. -. epsilon) *. probs.(c))
+                      in
+                      sampled off c q x)
+                actions
+            in
+            let v =
+              List.fold_left ( +. ) 0.
+                (List.mapi (fun c x -> probs.(c) *. x) xs)
+            in
+            List.iteri
+              (fun c x ->
+                add regrets infoset n c (Game.sign i *. w *. (x -. v)))
+              xs;
+            v
+          end
+    in
+    ignore (go G.root 1.);
+    regrets
 end
 
 let flatten rows = Array.concat (List.map snd rows)
 let delta after before = Array.map2 ( -. ) (flatten after) (flatten before)
 
-let misses ?baseline ?eager (module G : Game.S) sampling ~warmup ~samples =
+let misses ?baseline ?eager ?(shrunk = false) (module G : Game.S) sampling
+    ~warmup ~samples =
   let module M = Mccfr.Make (G) in
   let module X = Expected (G) in
   let t = M.create ~seed:7 ?baseline ?eager sampling in
@@ -73,6 +132,12 @@ let misses ?baseline ?eager (module G : Game.S) sampling ~warmup ~samples =
   List.concat_map
     (fun i ->
       let regrets, sums = X.increments sigma i in
+      let regrets =
+        match baseline with
+        | Some rate when shrunk ->
+            X.shrunk sigma i ~rate ~base:(M.baselines t) sampling
+        | _ -> regrets
+      in
       let er = expected regrets and es = expected sums in
       let r = Stats.create (Array.length er)
       and s = Stats.create (Array.length es) in
@@ -101,6 +166,15 @@ let misses ?baseline ?eager (module G : Game.S) sampling ~warmup ~samples =
 
 let check_unbiased ?baseline ?eager game sampling ~warmup ~samples () =
   match misses ?baseline ?eager game sampling ~warmup ~samples with
+  | [] -> ()
+  | m :: _ -> Alcotest.fail m
+
+let eager_shrunk sampling ~samples () =
+  match
+    misses ~baseline:0.5 ~eager:true ~shrunk:true
+      (module Leduc)
+      sampling ~warmup:50 ~samples
+  with
   | [] -> ()
   | m :: _ -> Alcotest.fail m
 
@@ -222,6 +296,10 @@ let tests =
       (eager_biased Mccfr.outcome ~samples:20_000);
     Alcotest.test_case "eager es biased on leduc" `Quick
       (eager_biased External ~samples:4_000);
+    Alcotest.test_case "eager os matches the shrunk expectation" `Quick
+      (eager_shrunk Mccfr.outcome ~samples:20_000);
+    Alcotest.test_case "eager es matches the shrunk expectation" `Quick
+      (eager_shrunk External ~samples:4_000);
     Alcotest.test_case "vr regret is sigma-neutral" `Quick
       (weighted_regret_is_zero ~baseline:0.5 Mccfr.outcome);
     Alcotest.test_case "eager vr regret is sigma-neutral" `Quick
