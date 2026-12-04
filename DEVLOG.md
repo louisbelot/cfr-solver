@@ -3921,3 +3921,87 @@ exact-increment reference to test them against), then why the eager order
 helps phantom tic-tac-toe and hurts Leduc (the generic sampler takes its
 expectation after the update, the phantom one before), and the abrupt
 question.
+
+## 2026-12-04: baselines with three players, and what the eager order estimates
+
+Built:
+
+- `Multi_mccfr.create ?baseline ?pooled`: VR-MCCFR history baselines in the
+  n-player external sampler. A tree mirror gives every chance and decision
+  node an offset, as in `Mccfr`, and each edge holds a vector with one
+  baseline per player, since the game is not zero-sum. The walk returns a
+  value vector through a per-depth buffer (no allocation per node). With
+  `pooled` every pass corrects and learns every component; without it only
+  the traverser's. `split`, `regrets` and `strategy_sums` exist for the tests.
+- An n-player exact-increment test: a reference walk over the `Multi.S`
+  histories computes each regret slot's expected increment
+  `pi_-i(h) (v_i(ha) - v_i(h))` and each strategy-sum slot's, and 20,000
+  passes from a warmed-up three-player Kuhn solver must land within five
+  standard errors, for plain, own, pooled and pooled running-mean baselines.
+  Pooled baselines on `Multi.Of_game` Kuhn and Leduc match `Mccfr`'s
+  baselined external sampling bit for bit.
+- `Mccfr.baseline = Rate of float | Mean`, used by both samplers. `Mean`
+  sets the rate to 1/k on a slot's k-th update (a count array beside the
+  baselines), so the baseline is the plain mean of what it has seen.
+- `Mccfr.baselines` and a second reference in the two-player test: the
+  expected regret increment under the eager order. With sampling probability
+  s(c), rate r and stored baselines b, a sampled child's corrected value has
+  expectation `b(c) + (1 - r + r s(c)) (v(c) - b(c))`. The reference builds
+  that bottom-up over Leduc's tree from the sampler's own baselines, and the
+  eager sampler's increments match it within five standard errors for
+  external and outcome sampling, where the same samples miss the unbiased
+  reference. The eager order is a shrinkage estimator, and now it is a
+  tested one.
+- `multi-es` takes `vr-own`, `vr-pooled`, `vr-mean` and `vr-linear`, and the
+  plot title no longer claims a DCFR line when there is none.
+- `test/stats.ml`: the mean/stderr accumulator both sampler tests use.
+
+Three-player results. Leduc, 3 seeds, NashConv by nodes touched: 0.358,
+0.080, 0.030 at 10^7, 10^8, 10^9 for plain sampling, against 0.273, 0.054,
+0.027 with pooled baselines. So 1.3x to 1.5x up to 3x10^8 nodes and 1.13x
+at 10^9. A baselined node costs 1.5x (own) to 1.7x (pooled) a plain one, 2.2x
+with the running mean's count array (the first version
+built a closure per baseline read and blitted the leaf vector; plain loops
+took own from 1.9x to 1.5x). In CPU time the two meet around 3x10^8 nodes.
+Three-player Kuhn shows nothing (4 seeds to 10^8 nodes, all within noise).
+Summed regret-increment variance after 2,000 warmup iterations: Kuhn 4.03 ->
+3.74 own -> 3.49 pooled; two-rank Leduc 956 -> 889 -> 545; three-rank Leduc
+1605 -> 1110 -> 991. Most of the variance is which history inside an
+infoset the deal picks, and a baseline cannot touch that: it corrects
+values below a sampled outcome. Kuhn has all its chance at the root, Leduc
+has the public card in the middle. The same explains this morning's small
+Liar's dice gain: its only chance node is the roll at the root.
+
+Eager against late. The question from the morning was why eager wins on
+phantom tic-tac-toe and loses on Leduc. The shrinkage form says eager trades
+bias proportional to `v - b` for variance, which should pay while baselines
+are young and cost once they are accurate. Leduc outcome sampling, rate 0.5,
+8 seeds: eager leads at 10^3 and 10^4 iterations (1.690 vs 1.846, 0.594 vs
+0.621) and loses from 10^5 on (0.112 vs 0.106, then 0.0081 vs 0.0054 at
+10^7). Phantom 2x3-3, 6 seeds: eager is 7x and 8x ahead at 10^4 and 10^5,
+and they meet at 10^6 (7.2e-5 vs 7.0e-5), with the share of lookups that
+find no baseline down from 9% to 0.3%. Full 3x3 has 12 million
+infoset-history pairs, so 10^7 iterations is still the young-baseline
+regime. Neither the rate (0.05 to 1, late 0.0050-0.0057, eager 0.0074-0.0087
+at 10^7) nor regret matching+ (CFR+ at 10^6: late 0.0189, eager 0.0215)
+flips Leduc. The phantom sampler takes its baseline expectation before the
+update, which makes its shrink factor `1 - r` for every outcome; a scratch
+build that takes it after gave 0.0073, 0.00052, 5.1e-5 at 10^4..10^6,
+ahead of late throughout and of eager at 10^6, so the order of that sum is
+not the reason.
+
+Running mean: eager with `Mean` is the best baseline on Leduc outcome
+sampling at 10^3 to 10^5 (1.806, 0.562, 0.091) and ties late with `Mean` at
+10^7 (0.0059 both). External sampling at 3x10^6, 8 seeds: eager mean
+0.00439, late mean 0.00461, late rate 0.5 0.00466, eager rate 0.5 0.00513.
+The running mean goes stale once the strategy settles (late 0.0059 with
+mean against 0.0054 with rate 0.5), so it is an option, not the default.
+
+Checks: full suite 593 tests, passes in 247 s with experiments running
+beside it; `dune build @fmt` clean.
+
+Next: running-mean baselines in the phantom sampler (where the young
+regime lasts longest; it needs a visit count in the hashed table), and the
+same crossover on full 3x3 at 10^8 to see if late ever catches up there.
+Then predictive baselines in the generic sampler and public outcome
+sampling on Leduc for Davis et al.'s zero-variance result.
