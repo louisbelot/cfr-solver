@@ -6,6 +6,22 @@ let averaging_name = function
   | Clipped c -> Printf.sprintf "clipped-%g" c
   | Full -> "full"
 
+type mirror = { off : int; kids : mirror array }
+
+let leaf = { off = -1; kids = [||] }
+
+let mirror root =
+  let next = ref 0 in
+  let rec go = function
+    | Multi_tree.Leaf _ -> leaf
+    | Chance (_, children) | Decision (_, children) ->
+        let off = !next in
+        next := off + Array.length children;
+        { off; kids = Array.map go children }
+  in
+  let m = go root in
+  (m, !next)
+
 module Make (G : Multi.S) = struct
   type t = {
     tree : Multi_tree.t;
@@ -16,6 +32,11 @@ module Make (G : Multi.S) = struct
     reach : float array;
     vals : float array;
     ret : float array;
+    out : float array;
+    mirror : mirror;
+    base : float array;
+    rate : float;
+    pooled : bool;
     rng : Rng.t;
     weighting : Cfr.algorithm;
     interval : int;
@@ -27,7 +48,7 @@ module Make (G : Multi.S) = struct
   }
 
   let create ?(seed = 1) ?(weighting = Cfr.Vanilla) ?(interval = 1)
-      ?(averaging = Simple) () =
+      ?(averaging = Simple) ?baseline ?(pooled = false) () =
     if Cfr.predictive weighting then
       invalid_arg "Multi_mccfr.create: predictive weighting";
     if interval < 1 then
@@ -36,8 +57,17 @@ module Make (G : Multi.S) = struct
     | Clipped c when not (c >= 1.) ->
         invalid_arg "Multi_mccfr.create: clip must be at least 1"
     | _ -> ());
+    (match baseline with
+    | Some r when not (r > 0. && r <= 1.) ->
+        invalid_arg "Multi_mccfr.create: baseline rate must be in (0, 1]"
+    | None when pooled ->
+        invalid_arg "Multi_mccfr.create: pooled needs a baseline"
+    | _ -> ());
     let tree = Multi_tree.build (module G) in
     let slots = Multi_tree.slots tree in
+    let mirror, edges =
+      match baseline with Some _ -> mirror tree.root | None -> (leaf, 0)
+    in
     {
       tree;
       regret = Array.make slots 0.;
@@ -47,6 +77,11 @@ module Make (G : Multi.S) = struct
       reach = Array.make G.players 1.;
       vals = Array.make ((tree.height + 1) * tree.width) 0.;
       ret = [| 0. |];
+      out = Array.make ((tree.height + 2) * G.players) 0.;
+      mirror;
+      base = Array.make (edges * G.players) 0.;
+      rate = Option.value baseline ~default:0.;
+      pooled;
       rng = Rng.make seed;
       weighting;
       interval;
@@ -55,6 +90,21 @@ module Make (G : Multi.S) = struct
       passes = 0;
       iterations = 0;
       touched = 0;
+    }
+
+  let split t =
+    {
+      t with
+      regret = Array.copy t.regret;
+      current = Array.copy t.current;
+      sum = Array.copy t.sum;
+      stamp = Array.copy t.stamp;
+      reach = Array.copy t.reach;
+      vals = Array.copy t.vals;
+      ret = [| 0. |];
+      out = Array.copy t.out;
+      base = Array.copy t.base;
+      rng = Rng.split t.rng;
     }
 
   let iterations t = t.iterations
@@ -91,6 +141,15 @@ module Make (G : Multi.S) = struct
     | Weighted -> 1. /. others t i p
     | Clipped c -> Float.min c (1. /. others t i p)
 
+  let add_sums t i p base n =
+    match t.averaging with
+    | Full -> ()
+    | Simple | Weighted | Clipped _ ->
+        let w = weight t i p in
+        for a = base to base + n - 1 do
+          t.sum.(a) <- t.sum.(a) +. (w *. t.current.(a))
+        done
+
   let rec walk t i learn node d =
     t.touched <- t.touched + 1;
     match node with
@@ -104,13 +163,7 @@ module Make (G : Multi.S) = struct
         let p = t.tree.owner.(k) and base = t.tree.offset.(k) in
         let n = Array.length children in
         if p <> i then begin
-          (match t.averaging with
-          | Full -> ()
-          | Simple | Weighted | Clipped _ ->
-              let w = weight t i p in
-              for a = base to base + n - 1 do
-                t.sum.(a) <- t.sum.(a) +. (w *. t.current.(a))
-              done);
+          add_sums t i p base n;
           let a = Rng.pick t.rng t.current base n in
           let own = t.reach.(p) in
           t.reach.(p) <- own *. t.current.(base + a);
@@ -130,6 +183,66 @@ module Make (G : Multi.S) = struct
                 t.regret.(base + a) +. (t.vals.(row + a) -. !v)
             done;
           t.ret.(0) <- !v
+        end
+
+  let correct t lo hi m probs o n a d =
+    let np = G.players in
+    let here = d * np in
+    let below = here + np in
+    for j = lo to hi do
+      let x = t.out.(below + j) and k = ((m.off + a) * np) + j in
+      let v = ref (x -. t.base.(k)) in
+      for c = 0 to n - 1 do
+        v := !v +. (probs.(o + c) *. t.base.(((m.off + c) * np) + j))
+      done;
+      t.out.(here + j) <- !v;
+      t.base.(k) <- t.base.(k) +. (t.rate *. (x -. t.base.(k)))
+    done
+
+  let rec vr t i lo hi node m d =
+    t.touched <- t.touched + 1;
+    let np = G.players in
+    match node with
+    | Multi_tree.Leaf u ->
+        for j = lo to hi do
+          t.out.((d * np) + j) <- u.(j)
+        done
+    | Chance (probs, children) ->
+        let n = Array.length probs in
+        let a = Rng.pick t.rng probs 0 n in
+        vr t i lo hi children.(a) m.kids.(a) (d + 1);
+        correct t lo hi m probs 0 n a d
+    | Decision (k, children) ->
+        refresh t k;
+        let p = t.tree.owner.(k) and base = t.tree.offset.(k) in
+        let n = Array.length children in
+        if p <> i then begin
+          add_sums t i p base n;
+          let a = Rng.pick t.rng t.current base n in
+          let own = t.reach.(p) in
+          t.reach.(p) <- own *. t.current.(base + a);
+          vr t i lo hi children.(a) m.kids.(a) (d + 1);
+          t.reach.(p) <- own;
+          correct t lo hi m t.current base n a d
+        end
+        else begin
+          let row = d * t.tree.width in
+          let here = d * np and below = (d + 1) * np in
+          for j = lo to hi do
+            t.out.(here + j) <- 0.
+          done;
+          for a = 0 to n - 1 do
+            vr t i lo hi children.(a) m.kids.(a) (d + 1);
+            t.vals.(row + a) <- t.out.(below + i);
+            let s = t.current.(base + a) in
+            for j = lo to hi do
+              t.out.(here + j) <- t.out.(here + j) +. (s *. t.out.(below + j))
+            done
+          done;
+          let v = t.out.(here + i) in
+          for a = 0 to n - 1 do
+            t.regret.(base + a) <- t.regret.(base + a) +. (t.vals.(row + a) -. v)
+          done
         end
 
   let rec average t node =
@@ -158,7 +271,13 @@ module Make (G : Multi.S) = struct
     average t t.tree.root;
     t.passes <- t.passes + 1
 
-  let traverse t i = pass t i true
+  let traverse t i =
+    if t.rate > 0. then begin
+      let lo, hi = if t.pooled then (0, G.players - 1) else (i, i) in
+      vr t i lo hi t.tree.root t.mirror 0;
+      t.passes <- t.passes + 1
+    end
+    else pass t i true
 
   let discount t (pos, neg, avg) =
     if pos <> 1. || neg <> 1. then
@@ -194,6 +313,17 @@ module Make (G : Multi.S) = struct
     if t.averaging = Full then full t else pass t i false;
     t.frozen <- false;
     Array.fill t.stamp 0 (Array.length t.stamp) (-1)
+
+  let rows t a =
+    Array.to_list
+      (Array.mapi
+         (fun k key ->
+           let lo = t.tree.offset.(k) in
+           (key, Array.sub a lo (t.tree.offset.(k + 1) - lo)))
+         t.tree.keys)
+
+  let regrets t = rows t t.regret
+  let strategy_sums t = rows t t.sum
 
   let export t f a =
     let s = ref Strategy.empty in
