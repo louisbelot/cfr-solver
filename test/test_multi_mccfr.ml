@@ -165,13 +165,132 @@ let three_player_kuhn () =
         Alcotest.failf "second player gets %g" u.(1))
     [ Multi_mccfr.Simple; Weighted; Full ]
 
+let vr_matches_two_player (module G : Game.S) n () =
+  let module S = Mccfr.Make (G) in
+  let module N = Multi_mccfr.Make (Multi.Of_game (G)) in
+  List.iter
+    (fun (weighting, interval) ->
+      let s = S.create ~seed:5 ~weighting ~interval ~baseline:0.5 External in
+      let m =
+        N.create ~seed:5 ~weighting ~interval ~baseline:0.5 ~pooled:true ()
+      in
+      S.run s n;
+      N.run m n;
+      Alcotest.(check int) "touched" (S.touched s) (N.touched m);
+      Alcotest.(check (float 0.))
+        "average" 0.
+        (gap (S.average_strategy s) (N.average_strategy m));
+      Alcotest.(check (float 0.))
+        "current" 0.
+        (gap (S.current_strategy s) (N.current_strategy m)))
+    [ (Cfr.Vanilla, 1); (Cfr.dcfr, 10) ]
+
+module Exact (G : Multi.S) = struct
+  let add tbl key n a x =
+    let row =
+      match Hashtbl.find_opt tbl key with
+      | Some row -> row
+      | None ->
+          let row = Array.make n 0. in
+          Hashtbl.add tbl key row;
+          row
+    in
+    row.(a) <- row.(a) +. x
+
+  let increments sigma i =
+    let regrets = Hashtbl.create 64 and sums = Hashtbl.create 64 in
+    let rec go h w =
+      match G.node h with
+      | Multi.Terminal u -> u.(i)
+      | Chance outcomes ->
+          List.fold_left
+            (fun acc (q, h') -> acc +. (q *. go h' (w *. q)))
+            0. outcomes
+      | Decision { player; infoset; actions } ->
+          let n = List.length actions in
+          let probs = Strategy.probs sigma infoset ~n in
+          if player = i then begin
+            let vs = List.map (fun (_, h') -> go h' w) actions in
+            let v =
+              List.fold_left ( +. ) 0.
+                (List.mapi (fun a x -> probs.(a) *. x) vs)
+            in
+            List.iteri (fun a x -> add regrets infoset n a (w *. (x -. v))) vs;
+            v
+          end
+          else begin
+            Array.iteri (fun a pa -> add sums infoset n a (w *. pa)) probs;
+            List.fold_left
+              (fun (acc, a) (_, h') ->
+                (acc +. (probs.(a) *. go h' (w *. probs.(a))), a + 1))
+              (0., 0) actions
+            |> fst
+          end
+    in
+    ignore (go G.root 1.);
+    (regrets, sums)
+end
+
+let flatten rows = Array.concat (List.map snd rows)
+let delta after before = Array.map2 ( -. ) (flatten after) (flatten before)
+
+let sampled (module G : Multi.S) ?baseline ?pooled ~warmup ~samples i =
+  let module M = Multi_mccfr.Make (G) in
+  let t = M.create ~seed:7 ?baseline ?pooled () in
+  M.run t warmup;
+  let k = Array.length (flatten (M.regrets t)) in
+  let r = Stats.create k and s = Stats.create k in
+  for _ = 1 to samples do
+    let c = M.split t in
+    M.traverse c i;
+    Stats.add r (delta (M.regrets c) (M.regrets t));
+    Stats.add s (delta (M.strategy_sums c) (M.strategy_sums t))
+  done;
+  (M.current_strategy t, M.regrets t, r, s)
+
+let unbiased (module G : Multi.S) ?baseline ?pooled ~warmup ~samples () =
+  let module X = Exact (G) in
+  for i = 0 to G.players - 1 do
+    let sigma, rows, r, s =
+      sampled (module G) ?baseline ?pooled ~warmup ~samples i
+    in
+    let regrets, sums = X.increments sigma i in
+    let expected tbl =
+      Array.concat
+        (List.map
+           (fun (key, row) ->
+             match Hashtbl.find_opt tbl key with
+             | Some x -> x
+             | None -> Array.make (Array.length row) 0.)
+           rows)
+    in
+    List.iter
+      (fun (name, stats, e) ->
+        Array.iteri
+          (fun k e ->
+            let m = Stats.mean stats k
+            and se = Stats.stderr stats k ~expected:e in
+            if Float.abs (m -. e) > (5. *. se) +. 1e-9 then
+              Alcotest.failf
+                "player %d %s slot %d: expected %.6f, sampled %.6f +- %.6f" i
+                name k e m se)
+          e)
+      [ ("regret", r, expected regrets); ("strategy sum", s, expected sums) ]
+  done
+
 let bad_interval () =
   Alcotest.check_raises "interval"
     (Invalid_argument "Multi_mccfr.create: interval must be positive")
     (fun () -> ignore (M3.create ~interval:0 ()));
   Alcotest.check_raises "clip"
     (Invalid_argument "Multi_mccfr.create: clip must be at least 1") (fun () ->
-      ignore (M3.create ~averaging:(Clipped 0.5) ()))
+      ignore (M3.create ~averaging:(Clipped 0.5) ()));
+  Alcotest.check_raises "rate"
+    (Invalid_argument "Multi_mccfr.create: baseline rate must be in (0, 1]")
+    (fun () -> ignore (M3.create ~baseline:0. ()));
+  Alcotest.check_raises "pooled"
+    (Invalid_argument "Multi_mccfr.create: pooled needs a baseline") (fun () ->
+      ignore (M3.create ~pooled:true ()))
 
 let tests =
   [
@@ -185,5 +304,17 @@ let tests =
     Alcotest.test_case "traverse moves one player" `Quick only_traverser;
     Alcotest.test_case "seeded" `Quick seeded;
     Alcotest.test_case "three-player kuhn" `Quick three_player_kuhn;
+    Alcotest.test_case "pooled vr matches two-player vr on kuhn" `Quick
+      (vr_matches_two_player (module Kuhn) 2_000);
+    Alcotest.test_case "pooled vr matches two-player vr on leduc" `Quick
+      (vr_matches_two_player (module Leduc) 300);
+    Alcotest.test_case "es increments match exact" `Quick
+      (unbiased (module K3) ~warmup:200 ~samples:20_000);
+    Alcotest.test_case "own vr increments match exact" `Quick
+      (unbiased (module K3) ~baseline:0.5 ~warmup:200 ~samples:20_000);
+    Alcotest.test_case "pooled vr increments match exact" `Quick
+      (unbiased
+         (module K3)
+         ~baseline:0.5 ~pooled:true ~warmup:200 ~samples:20_000);
     Alcotest.test_case "bad interval" `Quick bad_interval;
   ]
