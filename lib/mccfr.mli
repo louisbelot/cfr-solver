@@ -7,7 +7,13 @@ module Make (G : Game.S) : sig
   type t
 
   val create :
-    ?seed:int -> ?weighting:Cfr.algorithm -> ?interval:int -> sampling -> t
+    ?seed:int ->
+    ?weighting:Cfr.algorithm ->
+    ?interval:int ->
+    ?baseline:float ->
+    ?eager:bool ->
+    sampling ->
+    t
 
   val traverse : t -> Game.player -> unit
   val iterate : t -> unit

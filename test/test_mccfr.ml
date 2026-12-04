@@ -82,10 +82,10 @@ end
 let flatten rows = Array.concat (List.map snd rows)
 let delta after before = Array.map2 ( -. ) (flatten after) (flatten before)
 
-let check_unbiased (module G : Game.S) sampling ~warmup ~samples () =
+let misses ?baseline ?eager (module G : Game.S) sampling ~warmup ~samples =
   let module M = Mccfr.Make (G) in
   let module X = Expected (G) in
-  let t = M.create ~seed:7 sampling in
+  let t = M.create ~seed:7 ?baseline ?eager sampling in
   M.run t warmup;
   let sigma = M.current_strategy t in
   let rows = M.regrets t in
@@ -98,7 +98,7 @@ let check_unbiased (module G : Game.S) sampling ~warmup ~samples () =
            | None -> Array.make (Array.length row) 0.)
          rows)
   in
-  List.iter
+  List.concat_map
     (fun i ->
       let regrets, sums = X.increments sigma i in
       let er = expected regrets and es = expected sums in
@@ -111,35 +111,48 @@ let check_unbiased (module G : Game.S) sampling ~warmup ~samples () =
         Stats.add s (delta (M.strategy_sums c) (M.strategy_sums t))
       done;
       let compare name stats expected =
-        Array.iteri
-          (fun k e ->
+        List.filter_map
+          (fun k ->
+            let e = expected.(k) in
             let m = Stats.mean stats k
             and se = Stats.stderr stats k ~expected:e in
-            if not (Float.abs (m -. e) <= (5. *. se) +. 1e-9) then
-              Alcotest.failf
-                "%s %s slot %d: expected %.6f, sampled %.6f +- %.6f"
-                (Game.player_to_string i) name k e m se)
-          expected
+            if Float.abs (m -. e) <= (5. *. se) +. 1e-9 then None
+            else
+              Some
+                (Printf.sprintf
+                   "%s %s slot %d: expected %.6f, sampled %.6f +- %.6f"
+                   (Game.player_to_string i) name k e m se))
+          (List.init (Array.length expected) Fun.id)
       in
-      compare "regret" r er;
-      compare "strategy sum" s es)
+      compare "regret" r er @ compare "strategy sum" s es)
     [ Game.P0; P1 ]
+
+let check_unbiased ?baseline ?eager game sampling ~warmup ~samples () =
+  match misses ?baseline ?eager game sampling ~warmup ~samples with
+  | [] -> ()
+  | m :: _ -> Alcotest.fail m
+
+let eager_biased sampling ~samples () =
+  if
+    misses ~baseline:0.5 ~eager:true (module Leduc) sampling ~warmup:50 ~samples
+    = []
+  then Alcotest.fail "no slot outside five standard errors"
 
 module K = Mccfr.Make (Kuhn)
 module B = Best_response.Make (Kuhn)
 module E = Eval.Make (Kuhn)
 
-let solve ?(seed = 1) sampling n =
-  let t = K.create ~seed sampling in
+let solve ?(seed = 1) ?baseline ?eager sampling n =
+  let t = K.create ~seed ?baseline ?eager sampling in
   K.run t n;
   t
 
-let weighted_regret_is_zero sampling () =
+let weighted_regret_is_zero ?baseline ?eager sampling () =
   QCheck2.Test.check_exn
   @@ QCheck2.Test.make ~count:200 ~name:"sigma-weighted regret"
        QCheck2.Gen.(pair (int_bound 10_000) (int_bound 50))
        (fun (seed, warmup) ->
-         let t = solve ~seed sampling warmup in
+         let t = solve ~seed ?baseline ?eager sampling warmup in
          let sigma = K.current_strategy t in
          let c = K.split t in
          K.traverse c (if seed mod 2 = 0 then P0 else P1);
@@ -217,6 +230,30 @@ let tests =
       (check_unbiased (module Leduc) External ~warmup:50 ~samples:4_000);
     Alcotest.test_case "os unbiased on leduc" `Quick
       (check_unbiased (module Leduc) Mccfr.outcome ~warmup:50 ~samples:20_000);
+    Alcotest.test_case "vr es unbiased on kuhn" `Quick
+      (check_unbiased ~baseline:0.5
+         (module Kuhn)
+         External ~warmup:20 ~samples:20_000);
+    Alcotest.test_case "vr os unbiased on kuhn" `Quick
+      (check_unbiased ~baseline:0.5
+         (module Kuhn)
+         Mccfr.outcome ~warmup:20 ~samples:20_000);
+    Alcotest.test_case "vr es unbiased on leduc" `Quick
+      (check_unbiased ~baseline:0.5
+         (module Leduc)
+         External ~warmup:50 ~samples:4_000);
+    Alcotest.test_case "vr os unbiased on leduc" `Quick
+      (check_unbiased ~baseline:0.5
+         (module Leduc)
+         Mccfr.outcome ~warmup:50 ~samples:20_000);
+    Alcotest.test_case "eager os biased on leduc" `Quick
+      (eager_biased Mccfr.outcome ~samples:20_000);
+    Alcotest.test_case "eager es biased on leduc" `Quick
+      (eager_biased External ~samples:4_000);
+    Alcotest.test_case "vr regret is sigma-neutral" `Quick
+      (weighted_regret_is_zero ~baseline:0.5 Mccfr.outcome);
+    Alcotest.test_case "eager vr regret is sigma-neutral" `Quick
+      (weighted_regret_is_zero ~baseline:0.5 ~eager:true Mccfr.outcome);
     Alcotest.test_case "es regret is sigma-neutral" `Quick
       (weighted_regret_is_zero External);
     Alcotest.test_case "os regret is sigma-neutral" `Quick
