@@ -525,6 +525,67 @@ policy is less exploitable (0.6193: best responses earn 0.847140 and
 0.0850 after 10^7 and 0.0417 after 3x10^7 (414,752,486 nodes, 193 s), storing
 2.0 million of the 23.3 million information sets (`docs/phantom-abrupt.csv`).
 
+### Faster sampling
+
+Outcome sampling divides each sampled payoff by the probability of reaching
+it, so most of its error is variance. `Phantom_mccfr` now runs it in the
+baseline-corrected form of VR-MCCFR (Schmid et al. 2019). Each node returns
+an estimate of its value: for the sampled action a with sampling probability
+q(a), `b(a) + (u(a) - b(a)) / q(a)`, and `b(c)` for every other action, then
+the node's value is the strategy-weighted sum. Any baseline b that is fixed
+before the sample keeps the estimate unbiased. A good one makes the
+correction small. With b = 0 it is plain outcome sampling: on 2x3-3 and 1x5-3
+the rewrite reproduces the old sampler's exploitability to 12 digits after
+20,000 iterations from the same seed.
+
+The baseline is learned: after each visit, `b <- b + 0.5 (u - b)` for the
+sampled action. Keyed on the information set it barely helped at first and
+then hurt (2x3-3, mean exploitability over four seeds: 0.0172 against 0.0195
+for plain after 20,000 iterations, 0.0084 against 0.0020 after 200,000),
+because the value behind an
+information set depends on where the opponent's hidden marks are. Keyed on
+the history it works. A history is the pair of attempt sequences, hashed into
+a fixed table of 2^B slots with a tag per slot. A collision only makes the
+baseline worse, never biased, so the table can be much smaller than the
+19.9 billion histories. On abrupt 2x3 after 20,000 iterations, 20,000 frozen
+root estimates have variance 2.43 without the baseline and 0.0001 with it.
+
+The other levers are the ones that made CFR fast: regret matching+
+(`rmplus`), linear averaging (`lin`), and discounting in sampled form, as in
+Pluribus's Linear MCCFR. Every K iterations the solver applies one step of
+DCFR's rule with K iterations as the unit, so `linear:K` multiplies regrets
+and averages by T/(T+1) at the T-th step and `dcfr:K` uses (1.5, 0, 2).
+
+```
+$ cfr-solver phantom -n 30000000 --at 1000000,3000000,10000000,30000000 --exact --baseline-bits 24     --variants "os=plain,os linear=linear:10000,vr=history:0.5,vr+ lin=history:0.5/rmplus/lin,vr linear=history:0.5/linear:10000,vr dcfr=history:0.5/dcfr:10000"     --csv docs/phantom-vr.csv --svg docs/phantom-vr.svg
+```
+
+![Exact exploitability of outcome-sampling variants in 3x3 phantom tic-tac-toe](docs/phantom-vr.svg)
+
+| | 10^6 | 10^7 | 3x10^7 | s at 3x10^7 |
+|---|---:|---:|---:|---:|
+| os | 0.2073 | 0.0667 | 0.0363 | 156 |
+| os linear | 0.1908 | 0.0365 | 0.0252 | 205 |
+| vr | 0.1866 | 0.0478 | 0.0206 | 196 |
+| vr+ lin | 0.1738 | 0.0197 | 0.0093 | 246 |
+| vr linear | 0.1355 | 0.0179 | 0.0105 | 215 |
+| vr dcfr | 0.1295 | 0.0112 | 0.0072 | 254 |
+
+The baseline alone takes 3x10^7 iterations from 0.0363 to 0.0206. It also makes the CFR+
+and DCFR tricks pay off: without it, regret matching+ with linear averaging
+was worse than plain at 10^6 (0.278 against 0.207) and DCFR steps every
+10,000 iterations were too (0.248), because sampled regrets are so noisy that
+flooring or halving the negative ones throws away signal. With the baseline,
+DCFR reaches 0.0112 at 10^7, lower than plain outcome sampling at 3x10^7, in
+half the time. An iteration costs 25% more with the baseline and up to 60%
+more with the discount passes on top.
+
+One seed is not much, so I ran two more at 10^7: plain 0.0635 and 0.0675,
+history baseline with DCFR steps 0.0122 and 0.0128. Under the abrupt rules
+the gain is smaller. The same variant gets 0.1204, 0.0444 and 0.0262 at
+10^6, 10^7 and 3x10^7 against plain's 0.1808, 0.0850 and 0.0417, in 289 s
+instead of 193 s.
+
 ## Playing the solver
 
 `cfr-solver play -g GAME` solves the game with DCFR and deals hands against
@@ -3958,7 +4019,12 @@ The tests check against numbers that come from outside this code:
   (which also checks perfect recall). The phantom best response equals the
   generic one to 1e-9 for uniform and DCFR profiles, parallel equals serial,
   and the 3x3 abstract sizes are pinned to counts from a second, separately
-  written belief search.
+  written belief search. The baseline-corrected outcome sampler stays
+  unbiased (the mean of 100,000 frozen root estimates sits within four
+  standard errors of the exact value of the current strategy, with and
+  without baselines), history baselines cut the estimator's variance more
+  than 100x on abrupt 2x3, and on 2x3-2, where every history has one value,
+  the estimate has zero variance. Frozen estimates leave training untouched.
 - Local best response: never above the exact best response for 200 random
   Kuhn profiles and 20 each in Leduc and Goofspiel under three rollouts, equal
   to it for Kuhn's second player (who never moves twice), equal to it with the
