@@ -9,11 +9,21 @@ type discount = { every : int; alpha : float; beta : float; gamma : float }
 let linear every = { every; alpha = 1.; beta = 1.; gamma = 1. }
 let dcfr every = { every; alpha = 1.5; beta = 0.; gamma = 2. }
 
-type baseline = Infoset of float | History of { rate : float; bits : int }
+type baseline =
+  | Infoset of float
+  | History of { rate : float; bits : int }
+  | Predictive of { bits : int }
 
 let baseline_name = function
   | Infoset r -> Printf.sprintf "infoset(%g)" r
   | History { rate; bits } -> Printf.sprintf "history(%g,2^%d)" rate bits
+  | Predictive { bits } -> Printf.sprintf "predictive(2^%d)" bits
+
+type table = { lookups : int; misses : int; evictions : int }
+
+let bits = function
+  | Some (History { bits; _ } | Predictive { bits }) -> Some bits
+  | _ -> None
 
 type t = {
   board : Phantom.board;
@@ -22,6 +32,7 @@ type t = {
   baseline : baseline option;
   floor : float;
   weighted : bool;
+  eager : bool;
   discount : discount option;
   train : Rng.t;
   probe : Rng.t;
@@ -37,10 +48,15 @@ type t = {
   mutable touched : int;
   mutable learning : bool;
   mutable correcting : bool;
+  mutable ahead : float;
+  mutable lookups : int;
+  mutable misses : int;
+  mutable evictions : int;
 }
 
 let create ?(seed = 1) ?(abstraction = Phantom.Perfect) ?baseline
-    ?(floor = neg_infinity) ?(linear_average = false) ?discount board sampling =
+    ?(floor = neg_infinity) ?(linear_average = false) ?discount ?eager board
+    sampling =
   (match sampling with
   | Outcome { epsilon } when not (epsilon > 0. && epsilon <= 1.) ->
       invalid_arg "Phantom_mccfr.create: epsilon must be in (0, 1]"
@@ -50,9 +66,17 @@ let create ?(seed = 1) ?(abstraction = Phantom.Perfect) ?baseline
   (match baseline with
   | Some (Infoset r | History { rate = r; _ }) when not (r > 0. && r <= 1.) ->
       invalid_arg "Phantom_mccfr.create: baseline rate must be in (0, 1]"
-  | Some (History { bits; _ }) when bits < 1 || bits > 30 ->
+  | Some (History { bits; _ } | Predictive { bits }) when bits < 1 || bits > 30
+    ->
       invalid_arg "Phantom_mccfr.create: baseline table bits must be in [1, 30]"
   | _ -> ());
+  let eager =
+    match (baseline, eager) with
+    | Some (Predictive _), Some true ->
+        invalid_arg "Phantom_mccfr.create: predictive baselines cannot be eager"
+    | Some (Predictive _), _ -> false
+    | _, e -> Option.value e ~default:true
+  in
   (match discount with
   | Some d when d.every < 1 ->
       invalid_arg "Phantom_mccfr.create: discount period must be positive"
@@ -66,6 +90,7 @@ let create ?(seed = 1) ?(abstraction = Phantom.Perfect) ?baseline
     baseline;
     floor;
     weighted = linear_average;
+    eager;
     discount;
     train;
     probe = Rng.split (Rng.copy train);
@@ -76,18 +101,22 @@ let create ?(seed = 1) ?(abstraction = Phantom.Perfect) ?baseline
     base =
       (match baseline with Some (Infoset _) -> Array.make size 0. | _ -> [||]);
     tags =
-      (match baseline with
-      | Some (History { bits; _ }) -> Array.make (1 lsl bits) (-1)
-      | _ -> [||]);
+      (match bits baseline with
+      | Some k -> Array.make (1 lsl k) (-1)
+      | None -> [||]);
     hist =
-      (match baseline with
-      | Some (History { bits; _ }) -> Array.make ((1 lsl bits) * board.cells) 0.
-      | _ -> [||]);
+      (match bits baseline with
+      | Some k -> Array.make ((1 lsl k) * board.cells) 0.
+      | None -> [||]);
     used = 0;
     iterations = 0;
     touched = 0;
     learning = true;
     correcting = true;
+    ahead = 0.;
+    lookups = 0;
+    misses = 0;
+    evictions = 0;
   }
 
 let grow a o =
@@ -145,32 +174,55 @@ let rec outcome t i epsilon st w =
   let n = Array.length acts in
   let o = slot t (Phantom.key st) n in
   let sigma = matching t.regret o n in
+  let keyed rate =
+    let h = mix (Phantom.history st) in
+    let j = h land (Array.length t.tags - 1) in
+    let fresh = t.tags.(j) <> h in
+    if t.learning then begin
+      t.lookups <- t.lookups + 1;
+      if fresh then begin
+        t.misses <- t.misses + 1;
+        if t.tags.(j) >= 0 then t.evictions <- t.evictions + 1;
+        t.tags.(j) <- h;
+        Array.fill t.hist (j * b.cells) b.cells 0.
+      end
+    end;
+    (rate, t.hist, j * b.cells, fresh)
+  in
   let rate, store, off, fresh =
     match t.baseline with
     | None -> (0., [||], 0, false)
     | Some (Infoset r) -> (r, t.base, o, false)
-    | Some (History { rate; _ }) ->
-        let h = mix (Phantom.history st) in
-        let j = h land (Array.length t.tags - 1) in
-        let fresh = t.tags.(j) <> h in
-        if fresh && t.learning then begin
-          t.tags.(j) <- h;
-          Array.fill t.hist (j * b.cells) b.cells 0.
-        end;
-        (rate, t.hist, j * b.cells, fresh)
+    | Some (History { rate; _ }) -> keyed rate
+    | Some (Predictive _) -> keyed 1.
+  in
+  let predictive =
+    t.learning
+    && match t.baseline with Some (Predictive _) -> true | _ -> false
   in
   let known = rate > 0. && t.correcting && not fresh in
   let base c = if known then signed i store.(off + c) else 0. in
   let child a w =
     match Phantom.play b st acts.(a) with
-    | Phantom.Over u -> signed i u
+    | Phantom.Over u ->
+        let u = signed i u in
+        t.ahead <- u;
+        u
     | Next st' -> outcome t i epsilon st' w
   in
-  let learn a ua =
-    if rate > 0. && t.learning then begin
+  let learn a ua pa =
+    if predictive then store.(off + a) <- signed i pa
+    else if rate > 0. && t.learning then begin
       let x = store.(off + a) in
       store.(off + a) <- x +. (rate *. (signed i ua -. x))
     end
+  in
+  let predict s a pa =
+    let p = ref (s.(a) *. pa) in
+    for c = 0 to n - 1 do
+      if c <> a then p := !p +. (s.(c) *. base c)
+    done;
+    t.ahead <- !p
   in
   let expected = ref 0. in
   for c = 0 to n - 1 do
@@ -180,8 +232,12 @@ let rec outcome t i epsilon st w =
     accumulate t o n sigma (w *. weight t);
     let a = Rng.pick t.rng sigma 0 n in
     let ua = child a w in
-    learn a ua;
-    !expected +. ua -. base a
+    let pa = t.ahead in
+    if t.eager then learn a ua pa;
+    let v = !expected +. ua -. base a in
+    if predictive then predict sigma a pa;
+    if not t.eager then learn a ua pa;
+    v
   end
   else begin
     let a =
@@ -190,13 +246,16 @@ let rec outcome t i epsilon st w =
     in
     let xi = (epsilon /. float_of_int n) +. ((1. -. epsilon) *. sigma.(a)) in
     let ua = child a (w /. xi) in
-    learn a ua;
+    let pa = t.ahead in
+    if t.eager then learn a ua pa;
     let corrected = base a +. ((ua -. base a) /. xi) in
     let v = !expected +. (sigma.(a) *. (corrected -. base a)) in
     if t.learning then
       for c = 0 to n - 1 do
         regret t o c (w *. ((if c = a then corrected else base c) -. v))
       done;
+    if predictive then predict (matching t.regret o n) a pa;
+    if not t.eager then learn a ua pa;
     v
   end
 
@@ -268,6 +327,9 @@ let estimate ?(baseline = true) t i =
   t.rng <- t.train;
   t.touched <- touched;
   v
+
+let table t =
+  { lookups = t.lookups; misses = t.misses; evictions = t.evictions }
 
 let iterations t = t.iterations
 let touched t = t.touched

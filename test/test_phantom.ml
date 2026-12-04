@@ -249,15 +249,16 @@ let moments f k =
 
 let history = Phantom_mccfr.History { rate = 0.5; bits = 16 }
 let os = Phantom_mccfr.Outcome { epsilon = 0.6 }
+let predictive = Phantom_mccfr.Predictive { bits = 16 }
 
-let trained () =
+let trained ?(baseline = history) () =
   let b = Phantom.abrupt (Phantom.grid ~rows:2 ~cols:3 ~k:3) in
-  let t = Phantom_mccfr.create ~seed:5 ~baseline:history b os in
+  let t = Phantom_mccfr.create ~seed:5 ~baseline b os in
   Phantom_mccfr.run t 20_000;
   (b, t)
 
-let unbiased () =
-  let b, t = trained () in
+let unbiased baseline () =
+  let b, t = trained ~baseline () in
   let exact = value b (Phantom_mccfr.current t) Phantom.root in
   let k = 100_000 in
   List.iter
@@ -280,13 +281,40 @@ let variance () =
   if not (vr < plain /. 100.) then
     Alcotest.failf "variance %g with the baseline, %g without" vr plain
 
-let solved_baseline () =
+let solved_baseline baseline () =
   let b = Phantom.grid ~rows:2 ~cols:3 ~k:2 in
-  let t = Phantom_mccfr.create ~seed:5 ~baseline:history b os in
+  let t = Phantom_mccfr.create ~seed:5 ~baseline b os in
   Phantom_mccfr.run t 2000;
   let m, v = moments (fun () -> Phantom_mccfr.estimate t 0) 1000 in
   Alcotest.(check (float 1e-9)) "value" 1. m;
   Alcotest.(check (float 1e-9)) "variance" 0. v
+
+let table_counts () =
+  let b = Phantom.grid ~rows:2 ~cols:3 ~k:3 in
+  let count bits =
+    let t = Phantom_mccfr.create ~seed:3 ~baseline:(Predictive { bits }) b os in
+    Phantom_mccfr.run t 2000;
+    let s = Phantom_mccfr.table t in
+    Alcotest.(check int)
+      "one lookup per node" (Phantom_mccfr.touched t) s.lookups;
+    if s.evictions > s.misses then Alcotest.fail "more evictions than misses";
+    s
+  in
+  let big = count 20 and small = count 4 in
+  if not (small.evictions > 10 * big.evictions && small.misses > big.misses)
+  then
+    Alcotest.failf "2^4 slots: %d evictions, 2^20: %d" small.evictions
+      big.evictions;
+  let t = Phantom_mccfr.create ~seed:3 b os in
+  Phantom_mccfr.run t 100;
+  Alcotest.(check int) "no table" 0 (Phantom_mccfr.table t).lookups
+
+let rejects () =
+  let b = Phantom.grid ~rows:2 ~cols:3 ~k:3 in
+  Alcotest.check_raises "eager predictive"
+    (Invalid_argument
+       "Phantom_mccfr.create: predictive baselines cannot be eager") (fun () ->
+      ignore (Phantom_mccfr.create ~baseline:predictive ~eager:true b os))
 
 let estimate_is_frozen () =
   let b = Phantom.grid ~rows:2 ~cols:3 ~k:3 in
@@ -320,6 +348,22 @@ let vr_plus b =
   Phantom_mccfr.create ~seed:7 ~baseline:history ~floor:0. ~linear_average:true
     b os
 
+let baselines_ranked () =
+  let b = Phantom.grid ~rows:2 ~cols:3 ~k:3 in
+  let e ?eager baseline =
+    let t =
+      Phantom_mccfr.create ~seed:7 ~baseline ~floor:0. ~linear_average:true
+        ?eager b os
+    in
+    Phantom_mccfr.run t 50_000;
+    Phantom.exploitability b (Phantom_mccfr.average t)
+  in
+  let eager = e history
+  and late = e ~eager:false history
+  and p = e predictive in
+  if not (eager < late /. 3. && p < late) then
+    Alcotest.failf "eager %g, late %g, predictive %g" eager late p
+
 let dcfr_epochs b =
   Phantom_mccfr.create ~seed:7 ~discount:(Phantom_mccfr.dcfr 1000) b os
 
@@ -345,9 +389,16 @@ let tests =
     Alcotest.test_case "abstract keys" `Quick abstractions;
     Alcotest.test_case "abstract sizes" `Quick abstract_sizes;
     Alcotest.test_case "fosf converges" `Quick well_formed;
-    Alcotest.test_case "baselines stay unbiased" `Quick unbiased;
+    Alcotest.test_case "baselines stay unbiased" `Quick (unbiased history);
+    Alcotest.test_case "predictive stays unbiased" `Quick (unbiased predictive);
+    Alcotest.test_case "table counts" `Quick table_counts;
+    Alcotest.test_case "eager predictive rejected" `Quick rejects;
+    Alcotest.test_case "baseline orders ranked" `Quick baselines_ranked;
     Alcotest.test_case "history baselines cut variance" `Quick variance;
-    Alcotest.test_case "zero variance when solved" `Quick solved_baseline;
+    Alcotest.test_case "zero variance when solved" `Quick
+      (solved_baseline history);
+    Alcotest.test_case "predictive zero variance when solved" `Quick
+      (solved_baseline predictive);
     Alcotest.test_case "estimate leaves training alone" `Quick
       estimate_is_frozen;
     Alcotest.test_case "vr with regret matching+" `Quick
