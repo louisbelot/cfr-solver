@@ -103,18 +103,32 @@ let solve game chosen iterations csv svg =
 
 type sampler =
   | Tree of Cfr.algorithm
-  | Sampled of Cfr.algorithm * int * Multi_mccfr.averaging
+  | Sampled of {
+      weighting : Cfr.algorithm;
+      interval : int;
+      averaging : Multi_mccfr.averaging;
+      baseline : float option;
+      pooled : bool;
+    }
+
+let es ?(weighting = Cfr.Vanilla) ?(interval = 1)
+    ?(averaging = Multi_mccfr.Simple) ?baseline ?(pooled = false) () =
+  Sampled { weighting; interval; averaging; baseline; pooled }
 
 let samplers =
   [
     ("cfr", Tree Cfr.Vanilla);
     ("dcfr", Tree Cfr.dcfr);
-    ("es", Sampled (Cfr.Vanilla, 1, Multi_mccfr.Simple));
-    ("es-weighted", Sampled (Cfr.Vanilla, 1, Weighted));
-    ("es-clip4", Sampled (Cfr.Vanilla, 1, Clipped 4.));
-    ("es-clip16", Sampled (Cfr.Vanilla, 1, Clipped 16.));
-    ("es-full", Sampled (Cfr.Vanilla, 1, Full));
-    ("es-linear", Sampled (Cfr.Linear, 1000, Simple));
+    ("es", es ());
+    ("es-weighted", es ~averaging:Weighted ());
+    ("es-clip4", es ~averaging:(Clipped 4.) ());
+    ("es-clip16", es ~averaging:(Clipped 16.) ());
+    ("es-full", es ~averaging:Full ());
+    ("es-linear", es ~weighting:Linear ~interval:1000 ());
+    ("vr-own", es ~baseline:0.5 ());
+    ("vr-pooled", es ~baseline:0.5 ~pooled:true ());
+    ( "vr-linear",
+      es ~weighting:Linear ~interval:1000 ~baseline:0.5 ~pooled:true () );
   ]
 
 let sample game chosen budget start seeds csv svg =
@@ -146,8 +160,10 @@ let sample game chosen budget start seeds csv svg =
           (fun () -> C.touched t)
           (C.tree t)
           (fun () -> C.average_strategy t)
-    | Sampled (weighting, interval, averaging) ->
-        let t = M.create ~seed ~weighting ~interval ~averaging () in
+    | Sampled { weighting; interval; averaging; baseline; pooled } ->
+        let t =
+          M.create ~seed ~weighting ~interval ~averaging ?baseline ~pooled ()
+        in
         trace
           (fun () -> M.iterate t)
           (fun () -> M.touched t)
@@ -386,8 +402,9 @@ let cmds =
           samplers
       & info [ "r"; "runs" ] ~docv:"LIST"
           ~doc:
-            "Any of cfr, dcfr, es, es-weighted, es-clip4, es-clip16, es-full \
-             or es-linear.")
+            "Any of cfr, dcfr, es, es-weighted, es-clip4, es-clip16, es-full, \
+             es-linear, vr-own, vr-pooled or vr-linear (history baselines \
+             learned by the traverser only, or by every traversal).")
   in
   let budget =
     Arg.(
