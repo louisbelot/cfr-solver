@@ -3847,3 +3847,77 @@ Next: Monte Carlo continual resolving on phantom tic-tac-toe with the VR
 sampler inside the resolver, predictive baselines (Davis et al. 2020) that
 re-estimate a history's value under the new strategy instead of averaging
 old ones, and the Lanctot et al. size gap.
+
+## 2026-12-04: predictive baselines, the update order, and baselines on the full tree
+
+Second session today. It started as predictive baselines for the phantom
+sampler and turned up something about this morning's baselines.
+
+- `Phantom_mccfr.Predictive { bits }` (Davis, Schmid and Bowling 2020). On
+  the way back up each node sends a second value, the estimate under the
+  updated strategy: after the traverser's regrets change, regret matching
+  runs again, and the sum uses the sampled child's own predicted value plus
+  the stored baselines for the other actions. That value replaces the
+  parent's baseline for the sampled action. It travels up in a mutable field
+  (`ahead`) so the hot path allocates nothing.
+- The history table counts lookups, misses and evictions (`table`), and
+  `phantom` prints the miss and eviction rates per checkpoint and writes
+  them to the CSV.
+- While wiring the predictive update in I moved the running-average update
+  after the correction, and the old tests broke: history baselines went from
+  cutting variance 100x to 8x, and VR with regret matching+ fell behind plain
+  outcome sampling. The committed sampler updates b before using it in the
+  same node. That is not the unbiased control variate the README described:
+  the sampled action's correction becomes `(r + (1 - r)/q)(u - b)` instead of
+  `(u - b)/q`, a shrunk importance weight with a bias proportional to
+  `u - b`. Both orders are now there: `?eager` (default true, the committed
+  behaviour, bit-for-bit) and the `late` variant part. Predictive only makes
+  sense in the late order (eager would set the baseline to the sample itself
+  and drop the correction); `create` rejects the combination.
+- `Mccfr.Make` takes `?baseline` and `?eager` for both samplers. The tree is
+  built up front, so baselines live in a flat array indexed through a
+  mirror of the tree (an offset per chance or decision node), no hashing.
+  External sampling corrects at chance and opponent nodes only. Default is
+  the late order. The vr external walk first used `Array.init` per traverser
+  node and cost 2.8x per node; moving the values into the plain sampler's
+  row buffer brought it to 1.7x.
+- `vr-es` and `vr-os` in `solve` and `compare` (one domain only).
+
+Measurements. 2x3-3, regret matching+ and linear averaging, mean of six
+seeds at 50,000 iterations: eager 0.00043, late 0.00335, predictive 0.00114,
+no baseline 0.00261, predictive in the eager order 0.00474. Abrupt 2x3-3:
+0.0678, 0.1034, 0.0892, 0.1532. Full 3x3, seed 1, 10^7: eager 0.0267, late
+0.0585, predictive 0.0448, predictive with DCFR steps 0.0338. So predictive
+beats the unbiased average as the paper says, and the biased eager average
+beats both.
+
+Leduc, 4 seeds, 10^7 iterations: outcome sampling 0.0167 -> 0.0055 with
+baselines, external sampling 0.0041 -> 0.0022. CFR+ discounting doubles
+plain outcome sampling's exploitability (0.0324) and with baselines brings
+it to 0.0070, ahead of baselines alone up to 10^6, which is the MCCFR+
+result of Schmid et al. 2019. Liar's dice gains little (os 0.156 -> 0.128,
+es 0.0069 -> 0.0065 at 10^6). The eager order is worse on Leduc for both
+samplers.
+
+Table sweep on 3x3 (eager, DCFR steps, misses between 3x10^6 and 10^7):
+2^16 slots 26% misses, 2^24 4.4% (1.9% evictions), 2^26 3.7% (0.5%).
+Abrupt: 21.8%, 5.2%, 4.7%. New histories at 2^26: 3.2% classical, 4.1%
+abrupt, so this morning's guess (abrupt gains less because more histories
+are fresh) does not hold up. Abrupt exact exploitability at 10^7: 0.0801
+with 2^20 slots, 0.0444 with 2^24, 0.0411 with 2^26. Still open.
+
+Checks: predictive frozen estimates are unbiased for both players (100,000
+samples, four standard errors) and have zero variance on 2x3-2; table
+counts match nodes touched; eager predictive is rejected. On Kuhn and Leduc
+the late baselines pass the exact-increment test for both samplers, and the
+same test flags the eager ones on Leduc (a regret slot at -0.223 against
+0.054 expected, se 0.050). The sigma-weighted regret identity holds with
+both orders. The full suite (582 tests) passes in 261 s with two
+experiments running beside it.
+
+Next: the same baselines in the three-player external sampler (per-player
+baseline vectors, since the game is not zero-sum, plus an n-player
+exact-increment reference to test them against), then why the eager order
+helps phantom tic-tac-toe and hurts Leduc (the generic sampler takes its
+expectation after the update, the phantom one before), and the abrupt
+question.
