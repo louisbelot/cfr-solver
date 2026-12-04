@@ -2,6 +2,15 @@ type sampling = External | Outcome of { epsilon : float }
 
 let outcome = Outcome { epsilon = 0.6 }
 
+type baseline = Rate of float | Mean
+
+let check_baseline name = function
+  | Some (Rate r) when not (r > 0. && r <= 1.) ->
+      invalid_arg (name ^ ".create: baseline rate must be in (0, 1]")
+  | _ -> ()
+
+let baseline_rate = function Some (Rate r) -> r | Some Mean -> 1. | None -> 0.
+
 let sampling_name = function
   | External -> "es"
   | Outcome { epsilon } -> Printf.sprintf "os(%g)" epsilon
@@ -37,6 +46,8 @@ module Make (G : Game.S) = struct
     mirror : mirror;
     base : float array;
     rate : float;
+    mean : bool;
+    seen : int array;
     eager : bool;
     mutable iterations : int;
     mutable passes : int;
@@ -49,10 +60,7 @@ module Make (G : Game.S) = struct
     | Outcome { epsilon } when not (epsilon > 0. && epsilon <= 1.) ->
         invalid_arg "Mccfr.create: epsilon must be in (0, 1]"
     | _ -> ());
-    (match baseline with
-    | Some r when not (r > 0. && r <= 1.) ->
-        invalid_arg "Mccfr.create: baseline rate must be in (0, 1]"
-    | _ -> ());
+    check_baseline "Mccfr" baseline;
     if interval < 1 then invalid_arg "Mccfr.create: interval must be positive";
     if Cfr.predictive weighting then
       invalid_arg "Mccfr.create: predictive weighting";
@@ -74,7 +82,9 @@ module Make (G : Game.S) = struct
       width;
       mirror;
       base = Array.make slots 0.;
-      rate = Option.value baseline ~default:0.;
+      rate = baseline_rate baseline;
+      mean = baseline = Some Mean;
+      seen = Array.make (if baseline = Some Mean then slots else 0) 0;
       eager;
       iterations = 0;
       passes = 0;
@@ -90,6 +100,7 @@ module Make (G : Game.S) = struct
       weights = Array.copy t.weights;
       ret = [| 0. |];
       base = Array.copy t.base;
+      seen = Array.copy t.seen;
     }
 
   let split ?(shared = false) t = clone shared (Rng.split t.rng) t
@@ -179,9 +190,16 @@ module Make (G : Game.S) = struct
           t.ret.(0) <- t.ret.(0) *. p
         end
 
+  let step t k =
+    if t.mean then begin
+      t.seen.(k) <- t.seen.(k) + 1;
+      1. /. float_of_int t.seen.(k)
+    end
+    else t.rate
+
   let learn t m a u =
     let k = m.off + a in
-    t.base.(k) <- t.base.(k) +. (t.rate *. (u -. t.base.(k)))
+    t.base.(k) <- t.base.(k) +. (step t k *. (u -. t.base.(k)))
 
   let sampled t m probs o n a u =
     if t.eager then learn t m a u;

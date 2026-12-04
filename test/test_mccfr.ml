@@ -134,7 +134,7 @@ let misses ?baseline ?eager ?(shrunk = false) (module G : Game.S) sampling
       let regrets, sums = X.increments sigma i in
       let regrets =
         match baseline with
-        | Some rate when shrunk ->
+        | Some (Mccfr.Rate rate) when shrunk ->
             X.shrunk sigma i ~rate ~base:(M.baselines t) sampling
         | _ -> regrets
       in
@@ -171,7 +171,7 @@ let check_unbiased ?baseline ?eager game sampling ~warmup ~samples () =
 
 let eager_shrunk sampling ~samples () =
   match
-    misses ~baseline:0.5 ~eager:true ~shrunk:true
+    misses ~baseline:(Mccfr.Rate 0.5) ~eager:true ~shrunk:true
       (module Leduc)
       sampling ~warmup:50 ~samples
   with
@@ -180,7 +180,9 @@ let eager_shrunk sampling ~samples () =
 
 let eager_biased sampling ~samples () =
   if
-    misses ~baseline:0.5 ~eager:true (module Leduc) sampling ~warmup:50 ~samples
+    misses ~baseline:(Mccfr.Rate 0.5) ~eager:true
+      (module Leduc)
+      sampling ~warmup:50 ~samples
     = []
   then Alcotest.fail "no slot outside five standard errors"
 
@@ -277,19 +279,27 @@ let tests =
     Alcotest.test_case "os unbiased on leduc" `Quick
       (check_unbiased (module Leduc) Mccfr.outcome ~warmup:50 ~samples:20_000);
     Alcotest.test_case "vr es unbiased on kuhn" `Quick
-      (check_unbiased ~baseline:0.5
+      (check_unbiased ~baseline:(Mccfr.Rate 0.5)
          (module Kuhn)
          External ~warmup:20 ~samples:20_000);
     Alcotest.test_case "vr os unbiased on kuhn" `Quick
-      (check_unbiased ~baseline:0.5
+      (check_unbiased ~baseline:(Mccfr.Rate 0.5)
          (module Kuhn)
          Mccfr.outcome ~warmup:20 ~samples:20_000);
     Alcotest.test_case "vr es unbiased on leduc" `Quick
-      (check_unbiased ~baseline:0.5
+      (check_unbiased ~baseline:(Mccfr.Rate 0.5)
          (module Leduc)
          External ~warmup:50 ~samples:4_000);
     Alcotest.test_case "vr os unbiased on leduc" `Quick
-      (check_unbiased ~baseline:0.5
+      (check_unbiased ~baseline:(Mccfr.Rate 0.5)
+         (module Leduc)
+         Mccfr.outcome ~warmup:50 ~samples:20_000);
+    Alcotest.test_case "mean vr es unbiased on leduc" `Quick
+      (check_unbiased ~baseline:Mccfr.Mean
+         (module Leduc)
+         External ~warmup:50 ~samples:4_000);
+    Alcotest.test_case "mean vr os unbiased on leduc" `Quick
+      (check_unbiased ~baseline:Mccfr.Mean
          (module Leduc)
          Mccfr.outcome ~warmup:50 ~samples:20_000);
     Alcotest.test_case "eager os biased on leduc" `Quick
@@ -301,9 +311,10 @@ let tests =
     Alcotest.test_case "eager es matches the shrunk expectation" `Quick
       (eager_shrunk External ~samples:4_000);
     Alcotest.test_case "vr regret is sigma-neutral" `Quick
-      (weighted_regret_is_zero ~baseline:0.5 Mccfr.outcome);
+      (weighted_regret_is_zero ~baseline:(Mccfr.Rate 0.5) Mccfr.outcome);
     Alcotest.test_case "eager vr regret is sigma-neutral" `Quick
-      (weighted_regret_is_zero ~baseline:0.5 ~eager:true Mccfr.outcome);
+      (weighted_regret_is_zero ~baseline:(Mccfr.Rate 0.5) ~eager:true
+         Mccfr.outcome);
     Alcotest.test_case "es regret is sigma-neutral" `Quick
       (weighted_regret_is_zero External);
     Alcotest.test_case "os regret is sigma-neutral" `Quick
