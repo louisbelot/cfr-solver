@@ -71,6 +71,7 @@ let full b = (1 lsl b.cells) - 1
 let mover st = st.mover
 let legal b st = full b land lnot (st.mine lor st.known)
 let key st = (2 * st.seq) + st.mover
+let history st = (key st, (2 * st.seq') + 1 - st.mover)
 
 let cells mask =
   let rec go m acc =

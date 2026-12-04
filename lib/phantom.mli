@@ -18,6 +18,7 @@ val root : state
 val mover : state -> int
 val legal : board -> state -> int
 val key : state -> int
+val history : state -> int * int
 val cells : int -> int list
 
 type step = Next of state | Over of float
