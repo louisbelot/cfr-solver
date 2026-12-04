@@ -222,6 +222,110 @@ let well_formed () =
   if not (e < start /. 10.) then
     Alcotest.failf "fosf: exploitability %g from %g" e start
 
+let rec value b pi st =
+  let acts = Array.of_list (Phantom.cells (Phantom.legal b st)) in
+  let s = pi (Phantom.key st) (Array.length acts) in
+  let v = ref 0. in
+  Array.iteri
+    (fun a c ->
+      let u =
+        match Phantom.play b st c with
+        | Phantom.Over u -> u
+        | Next st' -> value b pi st'
+      in
+      v := !v +. (s.(a) *. u))
+    acts;
+  !v
+
+let moments f k =
+  let s = ref 0. and q = ref 0. in
+  for _ = 1 to k do
+    let x = f () in
+    s := !s +. x;
+    q := !q +. (x *. x)
+  done;
+  let m = !s /. float_of_int k in
+  (m, (!q /. float_of_int k) -. (m *. m))
+
+let history = Phantom_mccfr.History { rate = 0.5; bits = 16 }
+let os = Phantom_mccfr.Outcome { epsilon = 0.6 }
+
+let trained () =
+  let b = Phantom.abrupt (Phantom.grid ~rows:2 ~cols:3 ~k:3) in
+  let t = Phantom_mccfr.create ~seed:5 ~baseline:history b os in
+  Phantom_mccfr.run t 20_000;
+  (b, t)
+
+let unbiased () =
+  let b, t = trained () in
+  let exact = value b (Phantom_mccfr.current t) Phantom.root in
+  let k = 100_000 in
+  List.iter
+    (fun (i, baseline) ->
+      let m, v = moments (fun () -> Phantom_mccfr.estimate ~baseline t i) k in
+      let target = if i = 0 then exact else -.exact in
+      let se = sqrt (v /. float_of_int k) in
+      if Float.abs (m -. target) > (4. *. se) +. 1e-12 then
+        Alcotest.failf "player %d baseline %b: mean %g, exact %g, se %g" i
+          baseline m target se)
+    [ (0, true); (0, false); (1, true); (1, false) ]
+
+let variance () =
+  let _, t = trained () in
+  let k = 20_000 in
+  let _, plain =
+    moments (fun () -> Phantom_mccfr.estimate ~baseline:false t 0) k
+  in
+  let _, vr = moments (fun () -> Phantom_mccfr.estimate t 0) k in
+  if not (vr < plain /. 100.) then
+    Alcotest.failf "variance %g with the baseline, %g without" vr plain
+
+let solved_baseline () =
+  let b = Phantom.grid ~rows:2 ~cols:3 ~k:2 in
+  let t = Phantom_mccfr.create ~seed:5 ~baseline:history b os in
+  Phantom_mccfr.run t 2000;
+  let m, v = moments (fun () -> Phantom_mccfr.estimate t 0) 1000 in
+  Alcotest.(check (float 1e-9)) "value" 1. m;
+  Alcotest.(check (float 1e-9)) "variance" 0. v
+
+let estimate_is_frozen () =
+  let b = Phantom.grid ~rows:2 ~cols:3 ~k:3 in
+  let t = Phantom_mccfr.create ~seed:9 ~baseline:history b os
+  and t' = Phantom_mccfr.create ~seed:9 ~baseline:history b os in
+  Phantom_mccfr.run t 500;
+  Phantom_mccfr.run t' 500;
+  for i = 1 to 1000 do
+    ignore (Phantom_mccfr.estimate t (i land 1))
+  done;
+  Phantom_mccfr.run t 500;
+  Phantom_mccfr.run t' 500;
+  Alcotest.(check int)
+    "touched" (Phantom_mccfr.touched t') (Phantom_mccfr.touched t);
+  Alcotest.(check (float 0.))
+    "exploitability"
+    (Phantom.exploitability b (Phantom_mccfr.average t'))
+    (Phantom.exploitability b (Phantom_mccfr.average t))
+
+let faster name make ratio () =
+  let b = Phantom.grid ~rows:2 ~cols:3 ~k:3 in
+  let e t =
+    Phantom_mccfr.run t 20_000;
+    Phantom.exploitability b (Phantom_mccfr.average t)
+  in
+  let plain = e (Phantom_mccfr.create ~seed:7 b os) and fast = e (make b) in
+  if not (fast < plain /. ratio) then
+    Alcotest.failf "%s: %g against plain outcome sampling %g" name fast plain
+
+let vr_plus b =
+  Phantom_mccfr.create ~seed:7 ~baseline:history ~floor:0. ~linear_average:true
+    b os
+
+let dcfr_epochs b =
+  Phantom_mccfr.create ~seed:7 ~discount:(Phantom_mccfr.dcfr 1000) b os
+
+let linear_epochs b =
+  Phantom_mccfr.create ~seed:7 ~discount:(Phantom_mccfr.linear 1000) b os
+
 let tests =
   [
     Alcotest.test_case "line masks" `Quick lines;
@@ -241,4 +345,13 @@ let tests =
     Alcotest.test_case "abstract keys" `Quick abstractions;
     Alcotest.test_case "abstract sizes" `Quick abstract_sizes;
     Alcotest.test_case "fosf converges" `Quick well_formed;
+    Alcotest.test_case "baselines stay unbiased" `Quick unbiased;
+    Alcotest.test_case "history baselines cut variance" `Quick variance;
+    Alcotest.test_case "zero variance when solved" `Quick solved_baseline;
+    Alcotest.test_case "estimate leaves training alone" `Quick
+      estimate_is_frozen;
+    Alcotest.test_case "vr with regret matching+" `Quick
+      (faster "vr+" vr_plus 5.);
+    Alcotest.test_case "dcfr epochs" `Quick (faster "dcfr" dcfr_epochs 10.);
+    Alcotest.test_case "linear epochs" `Quick (faster "linear" linear_epochs 3.);
   ]
