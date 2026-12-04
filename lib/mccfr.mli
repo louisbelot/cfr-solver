@@ -23,6 +23,7 @@ module Make (G : Game.S) : sig
   val iterations : t -> int
   val touched : t -> int
   val table : t -> Table.t
+  val baselines : t -> float array
   val average_strategy : t -> Strategy.t
   val current_strategy : t -> Strategy.t
   val regrets : t -> (string * float array) list

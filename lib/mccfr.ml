@@ -299,6 +299,7 @@ module Make (G : Game.S) = struct
       iterate t
     done
 
+  let baselines t = Array.copy t.base
   let average_strategy t = Table.average_strategy t.table
   let current_strategy t = Table.current_strategy t.table
   let regrets t = Table.regrets t.table
