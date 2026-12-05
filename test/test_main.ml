@@ -58,6 +58,7 @@ let () =
       ("dilated", Test_dilated.tests);
       ("mccfr", Test_mccfr.tests);
       ("pos", Test_pos.tests);
+      ("continual", Test_continual.tests);
       ("weighting", Test_weighting.tests);
       ("rng", Test_rng.tests);
       ("barrier", Test_barrier.tests);
