@@ -13,6 +13,8 @@ let light =
 let dark =
   [| "#3987e5"; "#d95926"; "#199e70"; "#c98500"; "#d55181"; "#008300" |]
 
+let max_series = Array.length light
+
 let style =
   let rules colors =
     String.concat ""
