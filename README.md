@@ -4,7 +4,8 @@ Nash-equilibrium strategies for imperfect-information games, computed in OCaml
 with counterfactual regret minimization (CFR). It solves Kuhn poker, Leduc
 hold'em, Liar's dice and Goofspiel with seven full-tree CFR variants (vanilla CFR, CFR+,
 linear CFR, discounted CFR, DCFR+, and the predictive PCFR+ and PDCFR+), two
-Monte Carlo ones (external and outcome sampling) and optimistic FTRL on the
+Monte Carlo ones (external and outcome sampling, plus public outcome sampling
+with zero-variance baselines) and optimistic FTRL on the
 sequence form as a baseline that is not CFR, runs
 the Monte Carlo ones in parallel on OCaml 5 domains, and measures how far any
 strategy is from equilibrium with an exact best response. For games up to
@@ -3555,6 +3556,172 @@ eager at rate 0.5. A stale mean is a worse control variate than a recent
 average once the strategy settles (late running-mean 0.0059 against 0.0054
 for late at rate 0.5), so `Rate` stays the default for the late order.
 
+## Public outcome sampling
+
+Outcome sampling follows one history per iteration. Public outcome sampling
+(POS) follows one public trajectory and carries every history consistent with
+it: at each public state it samples one successor public state and evaluates
+every private deal below it at once. Schmid et al. (2019) ran VR-MCCFR this
+way without naming it; Davis, Schmid and Bowling (2020) wrote it down in
+their Appendix E and proved that with predictive baselines it gives
+zero-variance values. `Pos.Make` takes a game plus
+`public : history -> string`, the public observation (Kuhn, Leduc and Liar's
+dice export one). `create` builds the public tree once (Leduc: 1,939
+histories in 242 public states) and rejects a key under which one infoset
+lands in two public states, since that key would be leaking private
+information.
+
+At a public state S whose successor S' was sampled with probability q, every
+history h in S and every action a get
+
+```
+u(h,a) = b(h,a) + 1[S(ha) = S'] (u(ha) - b(h,a)) / q
+u(h)   = sum_a sigma(h,a) u(h,a)
+```
+
+and an infoset's regret is the sum over its histories of the opponent and
+chance reach times `u(h,a) - u(h)`, divided by the probability of having
+sampled S. The deal is private, so it has a single public successor and is
+enumerated for free; Leduc's board card is public and gets sampled like an
+action. Both players update in the same pass. Every public state owns its
+buffers (reaches, values, predicted values), so a pass allocates nothing and
+the cost is one sweep over each visited state's histories.
+
+Predictive baselines: once an infoset's regrets have changed, regret matching
+runs again, and every history sends up a second value, its estimate under
+the next strategy. That value becomes the baseline of the edge it came
+through; edges that were not sampled keep theirs, and nothing below them
+changed. Theorem 3 of the paper says that once every terminal public state
+below h has been sampled, `b(h,a)` is the exact value `u(ha | sigma^t)` and the
+estimate of `u(h)` has zero variance. The tests check it at the root: after
+`sweep` (one full-width pass, one of the paper's suggested starts) or after
+plain sampling has visited every public state (`covered`), the root estimate
+equals the exact value of the current strategy, from a separate reference
+evaluator, within 1e-9 on each of the next 200 iterations (50 on Liar's dice). That
+holds on Kuhn,
+on Leduc with plain regret matching, CFR+ and DCFR discounts, and on
+four-sided Liar's dice. Learned baselines on the same run miss by more than
+1e-3, and a deliberately broken build that predicts with the current strategy
+instead of the next one fails six tests. Discounting does not break the
+prediction because regret matching reads only the positive regrets,
+normalized, and DCFR scales all of those by the same factor.
+
+Leduc, regret matching+ with linear averaging, uniform public sampling, mean
+of 4 seeds:
+
+| iterations | 10^4 | 10^5 | 10^6 |
+|---|---:|---:|---:|
+| no baseline | 0.862 | 0.256 | 0.0757 |
+| learned (rate 0.5) | 0.245 | 0.00726 | 0.000966 |
+| predictive | 0.157 | 0.00655 | 0.000981 |
+| predictive, sweep first | 0.0472 | 0.00804 | 0.00156 |
+
+One POS iteration touches about 53 histories against 16 for outcome
+sampling, so the chart puts them on nodes touched (`os` and `vr-os` ran four
+times as many iterations). At 5.3x10^7 nodes predictive POS is at 0.00098;
+outcome sampling with learned baselines is at 0.0102 after 6.2x10^7 nodes and
+without them at 0.0525. In CPU time over the 4 seeds that was 15.5 s for
+predictive POS and 29.9 s for `vr-os`.
+
+![Leduc exploitability by nodes touched, POS against outcome sampling](docs/pos-leduc.svg)
+
+```
+$ cfr-solver pos --game leduc --variants plain,learned,predictive,predictive/sweep,os,vr-os --iterations 1000000 --seeds 4 --per-decade 2 --samples 200 --csv docs/pos-leduc.csv --svg docs/pos-leduc.svg --variance-svg docs/pos-variance.svg
+```
+
+The second chart is the paper's Figure 2b measured at the root: the mean
+squared error of the root estimate over 200 independent passes from the same
+solver state, against the exact value. Without a baseline it stays between
+12 and 145. Learned baselines bring it down to 6x10^-6 by 10^6 iterations.
+Predictive baselines hit exactly zero (which the log axis cannot show, so
+the line stops): at 3,162 iterations the least covered seed had seen 240 of
+the 242 public states and the error was 3.6x10^-9, and from 10^4 on it is 0.
+The sweep variant is zero from the first pass on, so it has no line.
+
+![Mean squared error of the root value estimate](docs/pos-variance.svg)
+
+The sweep wins early (0.047 against 0.157 at 10^4) and loses later. With 8
+seeds at 10^6 it is 0.00165 against 0.00102, so that is not noise. A sweep
+in front of plain or learned POS changes nothing (0.0757 and 0.00101 at
+10^6), so it is something about predictive baselines that start out exact,
+and I don't have an explanation yet.
+
+### Sampling public states on policy
+
+The paper samples public successors uniformly. That is fine in Leduc, where
+a public state has two or three successors, and bad in Liar's dice, where
+every bid is public: with one six-sided die each there are 12 bids, so up to
+12 successors per state, the importance weights are products of those
+counts, and uniform POS does worse than plain outcome sampling.
+`?epsilon` (`/on:E` on the command line) samples a successor with the
+reach-weighted probability of getting there instead, mixed with uniform at
+rate E:
+
+```
+q(S') = E / |T(S)| + (1 - E) sum_{h in S, a: S(ha) = S'} pi(h) sigma(h,a) / sum_{h in S} pi(h)
+```
+
+where `pi(h)` is the full reach (both players and chance). Any q with full
+support keeps the estimate unbiased (the exact-increment test passes with
+E = 0.3), and Theorem 3 still holds once everything is covered (the root
+check passes too). On Leduc it does not matter: at 10^6 iterations, 0.00108
+with E = 0.5 against 0.00110 uniform (4 seeds).
+
+Liar's dice (one six-sided die each, wild ones), regret matching+ with
+linear averaging, 2 seeds, 10^5 POS iterations and 1.6x10^6 for outcome
+sampling, about 1.6x10^7 nodes each:
+
+| | exploitability | public states covered |
+|---|---:|---:|
+| POS predictive, uniform | 0.513 | 3,912 of 8,192 |
+| POS no baseline, E = 0.1 | 0.220 | 4,229 |
+| POS learned, E = 0.1 | 0.214 | 4,936 |
+| POS predictive, E = 0.1 | 0.141 | 4,626 |
+| outcome sampling | 0.136 | |
+| outcome sampling, learned baselines | 0.080 | |
+
+Sampling on policy is worth 3.6x here, and predictive is the best POS
+baseline, but per node POS loses to outcome sampling on this game. All of
+Liar's dice's chance is the private roll at the root, so the 36 rolls POS
+carries through every public state are the same 36 everywhere, and fewer
+than two thirds of the public states have been seen after 10^5 iterations,
+so Theorem 3 never gets to apply. Leduc has a public card in the middle and
+242 public states, which is the shape POS is built for. (The CPU times in
+this run, 25 s against 335 s, are not a fair comparison: CFR+ discounts the
+whole regret table every iteration and outcome sampling ran 16x as many.)
+
+![Liar's dice exploitability by nodes touched](docs/pos-liars.svg)
+
+```
+$ cfr-solver pos --game liars --variants "uniform=predictive,predictive=predictive/on:0.1,learned=learned/on:0.1,plain=plain/on:0.1,os,vr-os" --iterations 100000 --os-scale 16 --seeds 2 --per-decade 2 --csv docs/pos-liars.csv --svg docs/pos-liars.svg
+```
+
+### Predictive baselines in the generic samplers
+
+`Mccfr.Predictive` is a third baseline next to `Rate` and `Mean`, for both
+samplers (`pvr-es` and `pvr-os` in `compare`). The walk returns the predicted
+value through a mutable field, and the sampled edge's baseline becomes the
+child's predicted value. At the traverser's own nodes the prediction
+reweights with regret matching on the updated regrets; at opponent nodes the
+current strategy stands in, because the opponent's regrets do not move in
+this pass. It is always the late order (`create` rejects eager). The
+exact-increment test passes on Leduc for both samplers. On Leduc it is a
+wash, 4 seeds, plain regret matching, by nodes touched:
+
+| nodes | 10^7 | 10^8 | 3.9x10^8 |
+|---|---:|---:|---:|
+| os, learned | 0.0301 | 0.0082 | 0.0033 |
+| os, predictive | 0.0312 | 0.0063 | 0.0036 |
+| es, learned | 0.0188 | 0.0058 | 0.0028 |
+| es, predictive | 0.0189 | 0.0059 | 0.0030 |
+
+and a predictive node costs 20% to 30% more CPU (seed 1: 15.9 s against
+13.3 s for outcome sampling, 11.8 s against 9.0 s for external sampling). Davis et al. found the same
+ordering in their Figure 1: the big gap is between baselines that weight
+histories by the current strategy and the infoset baseline, not between
+predictive and learned history baselines. POS is where predictive baselines
+pay, because there the theorem applies.
+
 ## Card abstraction
 
 Real poker has too many hands to give each its own strategy, so solvers group
@@ -4420,6 +4587,17 @@ The tests check against numbers that come from outside this code:
   Var X <= max|X| E|X|. The same check must find a slot off by more than five
   standard errors when the baselines are updated eagerly, for both samplers
   on Leduc.
+- Public outcome sampling gets the same exact-increment check (both players
+  at once, since a pass updates both) for plain, learned and predictive
+  baselines, with uniform and on-policy public sampling, and predictive
+  baselines in both generic samplers pass it on Leduc. Theorem 3 of Davis et
+  al. is checked directly: once every public state has been sampled, or after
+  one full-width sweep, the root estimate equals a separate evaluator's exact
+  value of the current strategy within 1e-9 on every iteration, on Kuhn,
+  Leduc (with plain regret matching, CFR+ and DCFR) and four-sided Liar's
+  dice, while learned baselines miss by over 1e-3. A sweep's regrets match
+  vanilla CFR's to 1e-12, every history of the tree lands in exactly one
+  public state, and a public key that leaks a private card is rejected.
 - An exact identity: weighted by the current strategy, one traversal's regret
   changes sum to zero at every infoset (qcheck, 200 random states per sampler,
   and for outcome sampling with eager and late baselines).
