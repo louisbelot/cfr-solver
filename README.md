@@ -41,7 +41,9 @@ buckets (by E[HS^2] or by the earth mover's distance between distributions of
 river hand strength) whose cost is measured in the exact tree. A turn solve can
 serve as a blueprint whose rivers are re-solved one at a time, either unsafely
 or with one of four gadgets (resolve, max-margin, and both again with reach
-gifts) that keep it from getting more exploitable.
+gifts) that keep it from getting more exploitable. On Kuhn and Leduc it also
+plays by continual resolving, re-solving a gadget game at every decision with
+CFR+ or the sampled solvers, and scores the strategy it plays exactly.
 
 ![Exploitability against nodes touched in Leduc hold'em](docs/leduc.svg)
 
@@ -3722,6 +3724,116 @@ histories by the current strategy and the infoset baseline, not between
 predictive and learned history baselines. POS is where predictive baselines
 pay, because there the theorem applies.
 
+## Continual resolving
+
+Everything above solves the whole game offline. Continual resolving
+(Moravcik et al. 2017, DeepStack) plays online instead: solve once, then
+every time it is our turn, throw away the stored strategy for the rest of the
+game and solve again from the current public state. Sustr, Kovarik and Lisy
+(2019) wrote it for any two-player zero-sum game and ran it with MCCFR as the
+solver (MCCR). `Continual.Make` is that loop for any game that exports
+`public` and `observation : player -> history -> string` (a player's private
+view; Kuhn and Leduc have both).
+
+The state carried from one decision to the next is two vectors over the
+histories of the public state S where we act: our range (chance times the
+probability of our own past actions, as actually played) and one number per
+opponent infoset, the value it could get by steering the game to S. The
+re-solve runs on a gadget game: chance picks a history of S in proportion to
+our range, the opponent first chooses between taking that value (`t`) and
+playing on (`f`), and below `f` the real game continues to the end. Because
+the opponent can always take its old value, the re-solved strategy cannot
+give it more than the last solve did (Burch, Johanson and Bowling 2014), so
+errors add up across decisions instead of compounding. The gadget is itself
+a `Pos.GAME`, so CFR+, outcome sampling, VR-MCCFR and every POS variant run
+on it unchanged.
+
+To score a continual resolver you need the whole strategy it would play,
+which depends on the public path. The resolver's output depends only on the
+public state, so `play` walks every public path, re-solves once at every
+public state where the player acts (Leduc: 48 per seat after the first solve)
+and glues the answers together; the exploitability below is that of both
+seats together, against an exact best response.
+
+```
+$ dune exec cfr-solver -- continual -g leduc --solvers cfr+ --gadget safe,unsafe --values best,average --cfr-iterations 10,30,100,300,1000,3000,10000
+```
+
+![CFR+ resolving on Leduc with three kinds of opponent values](docs/continual-values.svg)
+
+| CFR+ iterations per solve | 100 | 1,000 | 3,000 | 10,000 |
+|---|---:|---:|---:|---:|
+| first solve alone | 0.0134 | 0.000252 | 0.0000367 | 0.0000054 |
+| resolving, best-response values | 0.0246 | 0.000555 | 0.000165 | 0.0000452 |
+| resolving, average-profile values | 0.0441 | 0.0434 | 0.0430 | 0.0432 |
+| unsafe (no gadget) | 0.600 | 0.754 | 0.724 | 0.706 |
+
+Unsafe resolving re-solves with both players' ranges and no `t` option. It
+is a disaster on Leduc and gets worse as the solves get better, which is the
+point of the gadget. On Kuhn it ends at 0.175 against 0.00008.
+
+The middle row was the first version and it plateaus at 0.043. The opponent
+values there were the counterfactual values of the last solve's average
+profile, which is what MCCR averages from its samples. The theorem wants the
+opponent's best-response values. At an infoset the opponent reaches, the two
+agree near equilibrium. At one it never reaches, nothing forces its average
+strategy to be any good, so its value is too low, and the re-solve happily
+"exploits" an opponent who would never be there, while the real opponent
+simply goes there. The check (`--values mixed:0.001`): keep the average
+values but switch to the best-response value only where the opponent's own
+reach is below 1e-3. That is 78 of the 288 values on Leduc, and
+exploitability drops from 0.043 to 0.00045 (with a threshold of 1e-6, 13
+values switch and it is still 0.036). Five-rank Leduc shows the same plateau (0.028 average vs 0.00033
+best response at 1,000 iterations). `Continual.best` computes the values
+with one best-response pass over the subgame, weighting each history by our
+range; at the root it equals `Best_response.value` to 1e-9 (tested).
+
+### Sampled re-solving
+
+MCCR re-solves with outcome sampling, and Davis, Schmid and Bowling (2020)
+argued that baselines make sampled re-solving competitive. With `keep` each
+re-solve also starts from the previous solver's regrets and average sums,
+matched by infoset key (Sustr et al.'s "keep" variant; `Table.transfer`).
+Leduc, CFR+ weighting, 4 seeds, 10^5 iterations per solve:
+
+```
+$ dune exec cfr-solver -- continual -g leduc --seeds 4 --keep false,true --iterations 100,316,1000,3162,10000,31623,100000 --csv docs/continual-leduc.csv
+```
+
+| solver | first solve | resolving | resolving, keep |
+|---|---:|---:|---:|
+| outcome sampling | 0.334 | 0.327 | 0.235 |
+| VR-MCCFR (outcome) | 0.0660 | 0.0722 | 0.0600 |
+| POS, no baseline | 0.259 | 0.196 | 0.134 |
+| POS, learned baselines | 0.00704 | 0.0141 | 0.0152 |
+| POS, predictive baselines | 0.00738 | 0.0164 | 0.0144 |
+
+The chart has the keep runs and the CFR+ re-solves, by nodes touched per
+solve:
+
+```
+$ dune exec cfr-solver -- continual -g leduc --seeds 4 --solvers cfr+,vr-os,pos,pos-learned,pos-predictive --keep true --iterations 100,316,1000,3162,10000,31623,100000 --cfr-iterations 10,30,100,300,1000,3000 --svg docs/continual-leduc.svg
+```
+
+![Sampled continual resolving on Leduc](docs/continual-leduc.svg)
+
+With baselines, POS re-solving is 5x better than VR outcome sampling at the
+same iteration count and 20x better than plain outcome sampling, but each POS
+iteration touches 3.4x more nodes, and per node the two tie: POS with learned
+baselines at 31,623 iterations (7.6x10^5 nodes per solve) reaches 0.075, VR
+outcome sampling at 10^5 (7.1x10^5 nodes) 0.072. The chart is drawn by nodes
+for that reason. Without baselines POS is no better than outcome sampling.
+Re-solving helps when the first solve is poor (every solver at 10^3
+iterations: 0.78 to 1.12, against 1.7 to 2.2 for the first solve alone) and
+costs about a factor of two once the first solve is good, since a path
+crosses up to five sampled solves (the first one and four re-solves) and each
+adds its own error. Keep helps
+early and on the noisy solvers, and is a wash or slightly worse at the end
+for the baseline ones (learned 0.0141 vs 0.0152), the same pattern Sustr et
+al. report. Predictive and learned baselines tie here; with only 10^5
+iterations spread over gadgets of a few hundred public states, the
+zero-variance regime of the predictive baseline doesn't arrive in time.
+
 ## Card abstraction
 
 Real poker has too many hands to give each its own strategy, so solvers group
@@ -4598,6 +4710,15 @@ The tests check against numbers that come from outside this code:
   dice, while learned baselines miss by over 1e-3. A sweep's regrets match
   vanilla CFR's to 1e-12, every history of the tree lands in exactly one
   public state, and a public key that leaks a private card is rejected.
+- Continual resolving: the subgame best-response values equal
+  `Best_response.value` at the root to 1e-9 on Kuhn and Leduc; in every
+  gadget built from a solve, taking an average-profile alternative is worth
+  exactly what playing on is worth (1e-9), and a best-response or mixed
+  alternative is never worth less. Safe CFR+ resolving on Leduc stays under
+  1e-3 with all 144 infosets per seat filled, average values stay above 0.03
+  and mixed ones (best response below reach 1e-3) go back under 1e-3, unsafe
+  resolving on Kuhn is above 0.1 while the safe one is under 1e-3, and a
+  mutation that flips the best-response argmax fails five tests.
 - An exact identity: weighted by the current strategy, one traversal's regret
   changes sum to zero at every infoset (qcheck, 200 random states per sampler,
   and for outcome sampling with eager and late baselines).
