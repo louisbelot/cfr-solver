@@ -37,7 +37,7 @@ let parse_variant s =
   let rate r =
     match float_of_string_opt r with
     | Some r when r > 0. && r <= 1. -> Ok r
-    | _ -> Error (`Msg ("bad baseline rate " ^ r))
+    | _ -> Error (`Msg ("expected a number in (0, 1], got " ^ r))
   in
   let pos b =
     match on with
