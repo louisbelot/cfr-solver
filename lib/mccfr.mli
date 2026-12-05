@@ -2,7 +2,7 @@ type sampling = External | Outcome of { epsilon : float }
 
 val outcome : sampling
 
-type baseline = Rate of float | Mean
+type baseline = Rate of float | Mean | Predictive
 
 val check_baseline : string -> baseline option -> unit
 val baseline_rate : baseline option -> float

@@ -2,14 +2,17 @@ type sampling = External | Outcome of { epsilon : float }
 
 let outcome = Outcome { epsilon = 0.6 }
 
-type baseline = Rate of float | Mean
+type baseline = Rate of float | Mean | Predictive
 
 let check_baseline name = function
   | Some (Rate r) when not (r > 0. && r <= 1.) ->
       invalid_arg (name ^ ".create: baseline rate must be in (0, 1]")
   | _ -> ()
 
-let baseline_rate = function Some (Rate r) -> r | Some Mean -> 1. | None -> 0.
+let baseline_rate = function
+  | Some (Rate r) -> r
+  | Some (Mean | Predictive) -> 1.
+  | None -> 0.
 
 let sampling_name = function
   | External -> "es"
@@ -49,6 +52,10 @@ module Make (G : Game.S) = struct
     mean : bool;
     seen : int array;
     eager : bool;
+    predictive : bool;
+    aheads : float array;
+    next : float array;
+    mutable ahead : float;
     mutable iterations : int;
     mutable passes : int;
     mutable touched : int;
@@ -61,6 +68,8 @@ module Make (G : Game.S) = struct
         invalid_arg "Mccfr.create: epsilon must be in (0, 1]"
     | _ -> ());
     check_baseline "Mccfr" baseline;
+    if eager && baseline = Some Predictive then
+      invalid_arg "Mccfr.create: predictive baselines cannot be eager";
     if interval < 1 then invalid_arg "Mccfr.create: interval must be positive";
     if Cfr.predictive weighting then
       invalid_arg "Mccfr.create: predictive weighting";
@@ -86,6 +95,10 @@ module Make (G : Game.S) = struct
       mean = baseline = Some Mean;
       seen = Array.make (if baseline = Some Mean then slots else 0) 0;
       eager;
+      predictive = baseline = Some Predictive;
+      aheads = Array.make (height * width) 0.;
+      next = Array.make width 0.;
+      ahead = 0.;
       iterations = 0;
       passes = 0;
       touched = 0;
@@ -101,6 +114,8 @@ module Make (G : Game.S) = struct
       ret = [| 0. |];
       base = Array.copy t.base;
       seen = Array.copy t.seen;
+      aheads = Array.copy t.aheads;
+      next = Array.copy t.next;
     }
 
   let split ?(shared = false) t = clone shared (Rng.split t.rng) t
@@ -201,19 +216,42 @@ module Make (G : Game.S) = struct
     let k = m.off + a in
     t.base.(k) <- t.base.(k) +. (step t k *. (u -. t.base.(k)))
 
+  let forecast t m s o n a =
+    let pa = t.ahead and p = ref 0. in
+    for c = 0 to n - 1 do
+      p := !p +. (s.(o + c) *. if c = a then pa else t.base.(m.off + c))
+    done;
+    t.base.(m.off + a) <- pa;
+    t.ahead <- !p
+
+  let matched t base n =
+    let regret = t.table.regret and total = ref 0. in
+    for a = 0 to n - 1 do
+      let r = Float.max regret.(base + a) 0. in
+      t.next.(a) <- r;
+      total := !total +. r
+    done;
+    for a = 0 to n - 1 do
+      t.next.(a) <-
+        (if !total > 0. then t.next.(a) /. !total else 1. /. float_of_int n)
+    done
+
   let sampled t m probs o n a u =
     if t.eager then learn t m a u;
     let v = ref (u -. t.base.(m.off + a)) in
     for c = 0 to n - 1 do
       v := !v +. (probs.(o + c) *. t.base.(m.off + c))
     done;
-    if not t.eager then learn t m a u;
+    if t.predictive then forecast t m probs o n a
+    else if not t.eager then learn t m a u;
     !v
 
   let rec vr_external t i node m d =
     t.touched <- t.touched + 1;
     match node with
-    | Tree.Terminal u -> u
+    | Tree.Terminal u ->
+        t.ahead <- u;
+        u
     | Chance { probs; children } ->
         let n = Array.length probs in
         let a = Rng.pick t.rng probs 0 n in
@@ -236,6 +274,7 @@ module Make (G : Game.S) = struct
           for a = 0 to n - 1 do
             let x = vr_external t i children.(a) m.kids.(a) (d + 1) in
             t.values.(row + a) <- x;
+            t.aheads.(row + a) <- t.ahead;
             v := !v +. (tab.current.(base + a) *. x)
           done;
           let sign = Game.sign i in
@@ -244,13 +283,23 @@ module Make (G : Game.S) = struct
             tab.regret.(k) <-
               tab.regret.(k) +. (sign *. (t.values.(row + a) -. !v))
           done;
+          if t.predictive then begin
+            matched t base n;
+            let p = ref 0. in
+            for a = 0 to n - 1 do
+              p := !p +. (t.next.(a) *. t.aheads.(row + a))
+            done;
+            t.ahead <- !p
+          end;
           !v
         end
 
   let rec vr_outcome t i epsilon node m w =
     t.touched <- t.touched + 1;
     match node with
-    | Tree.Terminal u -> u
+    | Tree.Terminal u ->
+        t.ahead <- u;
+        u
     | Chance { probs; children } ->
         let n = Array.length probs in
         let a = Rng.pick t.rng probs 0 n in
@@ -289,7 +338,11 @@ module Make (G : Game.S) = struct
           for c = 0 to n - 1 do
             tab.regret.(base + c) <- tab.regret.(base + c) +. (sw *. (x c -. !v))
           done;
-          if not t.eager then learn t m a u;
+          if t.predictive then begin
+            matched t base n;
+            forecast t m t.next 0 n a
+          end
+          else if not t.eager then learn t m a u;
           !v
         end
 

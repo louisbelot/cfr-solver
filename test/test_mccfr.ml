@@ -236,6 +236,11 @@ let path_lengths () =
   Alcotest.(check (list int)) "external" [ 6; 8 ] (lengths External);
   Alcotest.(check (list int)) "outcome" [ 4; 5 ] (lengths Mccfr.outcome)
 
+let rejects_eager_predictive () =
+  match K.create ~baseline:Mccfr.Predictive ~eager:true External with
+  | _ -> Alcotest.fail "accepted eager predictive baselines"
+  | exception Invalid_argument _ -> ()
+
 let rejects_epsilon () =
   List.iter
     (fun epsilon ->
@@ -302,6 +307,16 @@ let tests =
       (check_unbiased ~baseline:Mccfr.Mean
          (module Leduc)
          Mccfr.outcome ~warmup:50 ~samples:20_000);
+    Alcotest.test_case "predictive es unbiased on leduc" `Quick
+      (check_unbiased ~baseline:Mccfr.Predictive
+         (module Leduc)
+         External ~warmup:50 ~samples:4_000);
+    Alcotest.test_case "predictive os unbiased on leduc" `Quick
+      (check_unbiased ~baseline:Mccfr.Predictive
+         (module Leduc)
+         Mccfr.outcome ~warmup:50 ~samples:20_000);
+    Alcotest.test_case "predictive is never eager" `Quick
+      rejects_eager_predictive;
     Alcotest.test_case "eager os biased on leduc" `Quick
       (eager_biased Mccfr.outcome ~samples:20_000);
     Alcotest.test_case "eager es biased on leduc" `Quick
