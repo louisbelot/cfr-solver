@@ -15,6 +15,7 @@ val exact : deck -> abstraction
 type history
 
 val public : history -> string
+val observation : Game.player -> history -> string
 
 val game :
   ?abstraction:abstraction ->

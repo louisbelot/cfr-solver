@@ -138,6 +138,10 @@ let public = function
       Printf.sprintf "%s/%d:%s" (actions_to_string first) board
         (actions_to_string bets)
 
+let observation player = function
+  | Start | Dealt _ -> ""
+  | Round1 { hole; _ } | Round2 { hole; _ } -> string_of_int (card player hole)
+
 let deck_name d =
   if d = standard then "leduc"
   else if d.suits = 2 then Printf.sprintf "leduc%d" d.ranks
