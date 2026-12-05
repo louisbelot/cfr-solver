@@ -26,6 +26,25 @@ let create (tree : Tree.t) =
     stamp = Array.make n (-1);
   }
 
+let transfer ~src ~dst =
+  let index = Hashtbl.create (Array.length src.infosets) in
+  Array.iteri
+    (fun i (info : Tree.infoset) -> Hashtbl.replace index info.key i)
+    src.infosets;
+  Array.iteri
+    (fun i (info : Tree.infoset) ->
+      match Hashtbl.find_opt index info.key with
+      | Some j
+        when src.offset.(j + 1) - src.offset.(j)
+             = dst.offset.(i + 1) - dst.offset.(i) ->
+          let n = dst.offset.(i + 1) - dst.offset.(i) in
+          Array.blit src.regret src.offset.(j) dst.regret dst.offset.(i) n;
+          Array.blit src.strategy_sum src.offset.(j) dst.strategy_sum
+            dst.offset.(i) n;
+          dst.stamp.(i) <- -1
+      | _ -> ())
+    dst.infosets
+
 let copy t =
   {
     t with

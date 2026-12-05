@@ -9,6 +9,7 @@ type t = {
 }
 
 val create : Tree.t -> t
+val transfer : src:t -> dst:t -> unit
 val copy : t -> t
 val share : t -> t
 val slots : t -> int
