@@ -28,6 +28,7 @@ let () =
       ("figgie abs", Test_figgie_abs.tests);
       ("leduc", Test_leduc.tests);
       ("lookahead", Test_lookahead.tests);
+      ("deepstack", Test_deepstack.tests);
       ("liars dice", Test_liars_dice.tests);
       ("goofspiel", Test_goofspiel.tests);
       ("phantom", Test_phantom.tests);
