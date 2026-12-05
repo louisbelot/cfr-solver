@@ -6,7 +6,7 @@ let games = Catalog.games
 type algorithm =
   | Full of Cfr.algorithm
   | Sampled of Mccfr.sampling
-  | Baselined of Mccfr.sampling
+  | Baselined of Mccfr.sampling * Mccfr.baseline
   | Entropic of { eta : float; optimistic : bool }
 
 let algorithms =
@@ -20,7 +20,14 @@ let algorithms =
   ]
 
 let modern = [ Full Cfr.dcfr_plus; Full Cfr.pcfr_plus; Full Cfr.pdcfr_plus ]
-let baselined = [ Baselined External; Baselined Mccfr.outcome ]
+
+let baselined =
+  [
+    Baselined (External, Mccfr.Rate 0.5);
+    Baselined (Mccfr.outcome, Mccfr.Rate 0.5);
+    Baselined (External, Mccfr.Predictive);
+    Baselined (Mccfr.outcome, Mccfr.Predictive);
+  ]
 
 let short_name = function
   | Full a when a = Cfr.dcfr -> "dcfr"
@@ -29,8 +36,10 @@ let short_name = function
   | Full a -> Cfr.algorithm_name a
   | Sampled External -> "es"
   | Sampled (Outcome _) -> "os"
-  | Baselined External -> "vr-es"
-  | Baselined (Outcome _) -> "vr-os"
+  | Baselined (External, Predictive) -> "pvr-es"
+  | Baselined (Outcome _, Predictive) -> "pvr-os"
+  | Baselined (External, _) -> "vr-es"
+  | Baselined (Outcome _, _) -> "vr-os"
   | Entropic { eta; optimistic } ->
       Printf.sprintf "%s:%g" (if optimistic then "oftrl" else "ftrl") eta
 
@@ -72,11 +81,9 @@ let solver ?(par = serial) (module G : Game.S) seed = function
         average = (fun () -> D.average_strategy t);
         current = (fun () -> D.current_strategy t);
       }
-  | (Sampled sampling | Baselined sampling) as a when par.domains = 1 ->
+  | (Sampled sampling | Baselined (sampling, _)) as a when par.domains = 1 ->
       let module M = Mccfr.Make (G) in
-      let baseline =
-        match a with Baselined _ -> Some (Mccfr.Rate 0.5) | _ -> None
-      in
+      let baseline = match a with Baselined (_, b) -> Some b | _ -> None in
       let t =
         M.create ~seed ~weighting:par.weighting ~interval:par.batch ?baseline
           sampling
@@ -106,11 +113,14 @@ let solver ?(par = serial) (module G : Game.S) seed = function
 let describe par = function
   | Full a -> Cfr.algorithm_name a
   | Entropic _ as a -> short_name a
-  | (Sampled s | Baselined s) as a ->
+  | (Sampled s | Baselined (s, _)) as a ->
       String.concat ""
         [
           Mccfr.sampling_name s;
-          (match a with Baselined _ -> " with history baselines" | _ -> "");
+          (match a with
+          | Baselined (_, Predictive) -> " with predictive baselines"
+          | Baselined _ -> " with history baselines"
+          | _ -> "");
           (match par.weighting with
           | Vanilla -> ""
           | w -> " weighted as " ^ Cfr.algorithm_name w);
@@ -275,7 +285,7 @@ let play game iterations hands seat seed =
 let solve game algorithm seed par =
   match algorithm with
   | Baselined _ when par.domains > 1 ->
-      fun _ _ _ _ -> Error (`Msg "vr-es and vr-os run on one domain")
+      fun _ _ _ _ -> Error (`Msg "baselined samplers run on one domain")
   | _ -> solve game algorithm seed par
 
 let compare_algorithms game algos current seed iterations csv svg =
@@ -718,9 +728,10 @@ let algorithm =
            clipped), pcfr+ (predictive CFR+, quadratic averaging), pdcfr+ \
            (predictive DCFR+, alpha 2.3, gamma 5), es (external-sampling \
            MCCFR), os (outcome-sampling MCCFR, exploration 0.6), vr-es and \
-           vr-os (the same with learned history baselines, VR-MCCFR), or \
-           oftrl:ETA and ftrl:ETA (optimistic and plain FTRL with the dilated \
-           entropy regularizer and step size ETA).")
+           vr-os (the same with learned history baselines, VR-MCCFR), pvr-es \
+           and pvr-os (predictive baselines, Davis et al. 2020), or oftrl:ETA \
+           and ftrl:ETA (optimistic and plain FTRL with the dilated entropy \
+           regularizer and step size ETA).")
 
 let seed =
   Arg.(
