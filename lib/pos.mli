@@ -23,6 +23,7 @@ module Make (G : GAME) : sig
   val split : t -> t
   val iterations : t -> int
   val touched : t -> int
+  val table : t -> Table.t
   val estimate : t -> float
   val states : t -> int
   val histories : t -> int

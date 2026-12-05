@@ -185,6 +185,7 @@ module Make (G : GAME) = struct
 
   let split t = clone t (Rng.split t.rng)
   let iterations t = t.iterations
+  let table t = t.table
   let touched t = t.touched
   let estimate t = t.estimate
   let states t = t.states
