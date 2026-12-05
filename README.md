@@ -43,7 +43,9 @@ serve as a blueprint whose rivers are re-solved one at a time, either unsafely
 or with one of four gadgets (resolve, max-margin, and both again with reach
 gifts) that keep it from getting more exploitable. On Kuhn and Leduc it also
 plays by continual resolving, re-solving a gadget game at every decision with
-CFR+ or the sampled solvers, and scores the strategy it plays exactly.
+CFR+ or the sampled solvers, and scores the strategy it plays exactly,
+including DeepStack-style re-solves cut at the end of the round with an
+exact or learned value function at the leaves.
 
 ![Exploitability against nodes touched in Leduc hold'em](docs/leduc.svg)
 
@@ -3833,6 +3835,141 @@ for the baseline ones (learned 0.0141 vs 0.0152), the same pattern Sustr et
 al. report. Predictive and learned baselines tie here; with only 10^5
 iterations spread over gadgets of a few hundred public states, the
 zero-variance regime of the predictive baseline doesn't arrive in time.
+
+### Depth-limited re-solving
+
+DeepStack does not re-solve to the end of the game. Each re-solve stops at the
+end of the current betting round and asks a value function what the rest is
+worth, given both players' ranges at that point. `Continual` can't do that:
+its gadget is a game over histories, and a leaf there needs one number per
+history, while the value of a public state depends on how both players got
+there. So this part has its own representation, a public tree over range
+vectors, the way DeepStack's lookahead is built.
+
+`Leduc_tree` builds the public tree of Leduc with any number of ranks: one
+node per public state, the private card left as a vector over ranks. Dealing
+by rank makes the hands correlated (both players can't hold the last suit of
+a rank), so chance enters as a weight matrix per pair of hands,
+`W[c0][c1] = P(c0, c1) / (P(c0) P(c1))`, times `P(board | c0, c1)` after the
+flop. With ranges that include each player's own deal probability, the
+counterfactual value of a hand is `v0(c0) = sum over c1 of W[c0][c1] r1(c1)
+u(c0, c1)`, a matrix-vector product at every terminal. `build ~limit:true`
+cuts round 1 at the board and puts a `Leaf` where round 2 would start.
+
+`Lookahead` runs CFR+ (alternating updates, linear averaging) over that tree
+with a vector of regrets per public node. The root is either a pair of
+ranges or the safe re-solving gadget: per opponent hand, regret matching
+between taking its alternative value and playing on, with our range fixed.
+At a leaf it calls the value function with the current ranges, every pass,
+as CFR-D does (Burch, Johanson and Bowling 2014). Two value functions:
+
+- `Lookahead.exact`: solve the round-2 subgame from those ranges with 200
+  CFR+ iterations, and return each player's best-response values against the
+  other's average. Equilibrium values at a fixed pair of ranges are not
+  unique per hand, and for a hand the opponent almost never holds, the
+  solver's average strategy is nearly uniform and its value is far too low.
+  The first version returned those, and the re-solves built on them were as
+  bad as unsafe resolving (0.57 on Leduc). Best-response values brought it to
+  0.035.
+- `Value_net`: DeepStack's counterfactual value network, scaled down. The
+  input is both normalized ranges, the board and the stake; the output is one
+  value per hand and player, in units of the stake and conditional on the
+  hand (so the opponent's range mass and card removal come back out exactly
+  when it is used). The last layer is DeepStack's zero-sum correction,
+  `Autodiff.zero_sum`: it subtracts the range-weighted error from every
+  output so the two players' values always sum to zero. Training data are
+  random situations: board and stake uniform, each range drawn by DeepStack's
+  recursive split over hands sorted by strength on the board, targets from
+  `exact`. Loss is Huber (`Autodiff.huber`), Adam, batch 128.
+
+`Deepstack.play` is the continual resolving loop on top: solve from the root,
+then at every public state where the player acts, or where a new round starts,
+re-solve with the gadget, our range from the last solve and the opponent's
+values at that node. Which opponent values to hand over turned out to matter
+more than anything else:
+
+- `Best`: best response to our average strategy in the last solve (what
+  `Continual` uses). Below a depth limit this is wrong in a new way: our
+  average trunk with the subgames re-solved at the average ranges is not the
+  strategy CFR-D converged to, and its best-response values are too low.
+- `Iterates`: the opponent's counterfactual values averaged over iterations
+  with the same linear weights as the average strategy, which is what
+  DeepStack passes on. CFR-D's guarantee is for the trunk average combined with
+  the per-iteration subgame solutions, and these are exactly the opponent's
+  values against that combination. They are also right for off-path hands,
+  because counterfactual regret doesn't depend on the opponent's own reach.
+
+Full depth, CFR+ iterations per solve (Leduc, both seats, exact best
+response):
+
+```
+$ dune exec cfr-solver -- deepstack -g leduc --leaves full --values iterates,best,average --iterations 30,100,300,1000,3000,10000
+```
+
+| values | 30 | 100 | 300 | 1,000 | 3,000 | 10,000 |
+|---|---:|---:|---:|---:|---:|---:|
+| iterates | 0.0932 | 0.0145 | 0.00216 | 0.000492 | 0.000124 | 0.0000397 |
+| best | 0.108 | 0.0190 | 0.00255 | 0.000560 | 0.000222 | 0.0000584 |
+| average | 0.116 | 0.0366 | 0.0332 | 0.0409 | 0.0409 | 0.0409 |
+
+Iterate values beat best-response values at every budget, by up to 1.8x, and
+the average-profile values plateau at 0.041 as they did in `Continual`. The
+best-response row lands next to `Continual`'s CFR+ re-solves (0.000560 here,
+0.000555 there at 1,000), which run on history gadgets with their own CFR+. Five-rank Leduc is the same picture (iterates 0.000244,
+best 0.000323, average 0.0285 at 1,000).
+
+Then the depth limit, with iterate values:
+
+```
+$ dune exec cfr-solver -- deepstack -g leduc --iterations 30,100,300,1000,3000 --csv docs/deepstack-leduc.csv --svg docs/deepstack-leduc.svg
+$ dune exec cfr-solver -- deepstack -g leduc5 --iterations 30,100,300,1000,3000 --csv docs/deepstack-leduc5.csv --svg docs/deepstack-leduc5.svg
+```
+
+| game | leaves | 30 | 100 | 300 | 1,000 | 3,000 | seconds at 3,000 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| leduc | full depth | 0.0932 | 0.0145 | 0.00216 | 0.000492 | 0.000124 | 3 |
+| leduc | exact | 0.112 | 0.0310 | 0.0126 | 0.00672 | 0.00401 | 771 |
+| leduc | net | 0.109 | 0.0608 | 0.0607 | 0.0642 | 0.0627 | 106 |
+| leduc5 | full depth | 0.0956 | 0.0114 | 0.00193 | 0.000244 | 0.0000683 | 8 |
+| leduc5 | exact | 0.0766 | 0.0134 | 0.00327 | 0.000918 | 0.000873 | 1,193 |
+| leduc5 | net | 0.103 | 0.0579 | 0.0559 | 0.0567 | 0.0582 | 215 |
+
+![Depth-limited continual resolving on Leduc](docs/deepstack-leduc.svg)
+
+![Depth-limited continual resolving on five-rank Leduc](docs/deepstack-leduc5.svg)
+
+On five-rank Leduc, exact leaves track full depth (0.00092 against 0.00024
+at 1,000 iterations per solve) and then stop at 0.00087. That floor is the
+200-iteration leaf solve: its own error is in every leaf value. On three-rank
+Leduc they converge, but slowly: 0.0040 at 3,000 against 0.00012 at full
+depth. The leaves are not the problem there. With 1,000 leaf iterations
+instead of 200 the 300-iteration run was 0.0133 against 0.0126 (30 leaf
+iterations: 0.036). The trunk is
+what converges slowly, and the likely cause is the non-uniqueness above: with
+three ranks the subgame equilibria have many ties, the solver's per-hand
+answer jumps as the ranges move from one iteration to the next, and CFR-D's
+trunk sees that as a noisy payoff. Full depth doesn't have the problem,
+because there the subgame strategy is the CFR iterate itself, which moves
+smoothly.
+
+The network sets its own floor, and the floor follows its error. On Leduc a
+64x64 net with held-out error 0.078 (mean absolute error per hand, in
+stakes, weighted by range) stops at 0.10; 128x128x128 at 0.056 stops at
+0.061. On five ranks the same two nets have errors 0.103 and 0.076 and stop around 0.078 and 0.057. A net call is 7x cheaper than an exact leaf (106 s against
+771 s for the 3,000-iteration Leduc run), but at this size the exact solve
+is cheap anyway; the point of the net is that it stays the same size when
+the subgame below it doesn't.
+
+Tests: the public tree has exactly the history game's 288 Leduc infosets
+(and five-rank's), chance weights sum to one, CFR+ on it reaches Leduc's
+value -0.085606 to 1e-3, and its best response equals `Best_response` on the
+history game to 1e-9 for Leduc and five-rank Leduc after 1, 7 and 60
+iterations. Exact leaves match the full solve's subgame values at all 15
+round-2 starts to 2e-4, the safe gadget holds the opponent to its old values,
+the network output is zero-sum and homogeneous in the opponent's range mass,
+training cuts held-out error by more than half, and iterate values beat
+average values by more than 3x at 300 iterations. Autodiff's two new pieces
+are gradient-checked against finite differences.
 
 ## Card abstraction
 
