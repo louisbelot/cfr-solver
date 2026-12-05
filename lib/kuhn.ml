@@ -55,6 +55,11 @@ let equilibrium alpha =
       ("Kb", 1.);
     ]
 
+let observation player = function
+  | Deal -> ""
+  | Play { cards = c0, c1; _ } -> (
+      match player with Game.P0 -> card_to_string c0 | P1 -> card_to_string c1)
+
 let public = function
   | Deal -> ""
   | Play { moves; _ } -> String.concat "" (List.map move_to_string moves)
