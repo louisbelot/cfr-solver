@@ -4005,3 +4005,84 @@ regime lasts longest; it needs a visit count in the hashed table), and the
 same crossover on full 3x3 at 10^8 to see if late ever catches up there.
 Then predictive baselines in the generic sampler and public outcome
 sampling on Leduc for Davis et al.'s zero-variance result.
+
+## 2026-12-04: public outcome sampling and zero-variance baselines
+
+Fourth session today, the last piece of the baseline work: Davis, Schmid and
+Bowling 2020 (ICML), "Low-variance and zero-variance baselines for
+extensive-form games", Theorem 3 and Appendix E.
+
+Built:
+
+- `Pos.Make`: public outcome sampling. A game supplies
+  `public : history -> string` (Kuhn, Leduc and Liar's dice do now). `create`
+  groups the tree into public states once: every state lists its histories,
+  and every history-action edge points at a successor state and a position
+  in it. Infosets must sit inside one public state; a key that leaks private
+  cards is rejected. A pass samples one successor per public state (uniform,
+  as in the paper), pushes reaches into it, recurses, and on the way back
+  applies the corrected value `b + 1[sampled] (u - b) / q` to every edge,
+  updates regrets for both players at once (opponent and chance reach over
+  the probability of the sampled public trajectory), and adds the
+  reach-weighted current strategy to the average. Buffers live in the
+  states, so a pass allocates nothing. Leduc: 1,939 histories, 242 public
+  states, about 53 histories touched per pass.
+- Baselines in POS: none, learned (`Mccfr.Rate`, `Mccfr.Mean`) and
+  `Mccfr.Predictive`. Predictive runs regret matching again per infoset after
+  its update and sends up each history's value under the next strategy;
+  that value replaces the sampled edge's baseline.
+- `sweep`: one full-width pass (exactly a CFR iteration; the test checks the
+  regrets against `Cfr.Make` to 1e-12 after two of them), the paper's way
+  to start with every baseline exact. `covered` counts the public states a
+  run has visited.
+- `?epsilon` (`/on:E`): sample public successors by reach-weighted
+  probability mixed with uniform at rate E, for games with wide public trees.
+- `Mccfr.Predictive` for the generic external and outcome samplers
+  (`pvr-es`, `pvr-os` in `compare`), with the predicted value carried in a
+  mutable field and a scratch row for the traverser's matched strategy.
+  `Multi_mccfr` rejects it.
+- `cfr-solver pos`: variants, seeds, checkpoints, the root estimate's mean
+  squared error over K passes, CSV and two charts.
+
+Checks:
+
+- Theorem 3, at the root: after a sweep, or once `covered` reaches every
+  public state, the root estimate equals the exact value of the current
+  strategy (reference evaluator in the tests) within 1e-9 for 200
+  iterations on Kuhn and Leduc, with plain regret matching, CFR+ and DCFR
+  discounts, with on-policy sampling, and for 50 iterations on four-sided
+  Liar's dice. Learned baselines miss by more than 1e-3 on the same run. A
+  mutation that predicts with the current strategy instead of the next one
+  fails six tests.
+- Unbiased regret and average-strategy increments (5,000 to 20,000 passes,
+  five standard errors) for plain, learned and predictive POS, uniform and
+  on-policy, and for predictive external and outcome sampling on Leduc.
+- Full suite: 617 tests pass in 301 s with experiments running beside it;
+  `dune build @fmt` clean.
+
+Results, Leduc, CFR+ and linear averaging, 4 seeds, 10^6 iterations: plain
+POS 0.0757, learned 0.000966, predictive 0.000981, predictive after a sweep
+0.00156. Outcome sampling at a similar node count (4x10^6 iterations,
+6.2x10^7 nodes): 0.0525, with learned baselines 0.0102. The root estimate's
+squared error is 12 to 145 without a baseline, 6x10^-6 with learned ones at
+10^6, and exactly 0 with predictive ones from 10^4 iterations (at 3,162 one
+seed had 240 of 242 states covered and the error was 3.6x10^-9). The sweep
+helps early (0.047 vs 0.157 at 10^4) and hurts late (8 seeds at 10^6:
+0.00165 vs 0.00102); a sweep in front of plain or learned POS changes
+nothing (0.0757 and 0.00101), so it is specific to predictive baselines that
+start exact. No explanation yet.
+
+Predictive baselines in the generic samplers tie learned history baselines
+on Leduc (3.9x10^8 nodes, 4 seeds: os 0.0036 vs 0.0033, es 0.0030 vs
+0.0028), at 20-30% more CPU per node.
+
+Liar's dice, 2 seeds, about 1.6x10^7 nodes: uniform POS 0.513, on-policy
+(E = 0.1) predictive 0.141, learned 0.214, plain 0.220; outcome sampling
+0.136 and with learned baselines 0.080. On-policy public sampling is worth
+3.6x, but POS loses per node on this game: the only chance is the private
+roll at the root and 44% of the 8,192 public states are still unvisited at
+10^5 iterations, so the zero-variance regime never arrives.
+
+Next: why the sweep hurts late, POS on five-rank Leduc and in the continual
+resolving loop (it is the sampler MCCR uses), and parallel infosets inside a
+public state.
