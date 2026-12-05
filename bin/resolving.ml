@@ -50,13 +50,13 @@ let variants names gadgets values keeps =
             (fun v ->
               List.filter_map
                 (fun keep ->
-                  if gadget = Continual.Unsafe && v = Continual.Average then
-                    None
+                  if gadget = Continual.Unsafe && v <> Continual.Best then None
                   else
                     let label =
                       name
                       ^ (if gadget = Continual.Unsafe then "/unsafe" else "")
-                      ^ (if v = Continual.Average then "/average" else "")
+                      ^ (if v = Continual.Best then ""
+                         else "/" ^ Continual.values_name v)
                       ^ if keep && both then "/keep" else ""
                     in
                     Some { label; solver; gadget; values = v; keep })
@@ -143,6 +143,20 @@ let run (name, (module G : Continual.GAME)) (wname, weighting) names gadgets
            (List.rev !curves)))
     svg
 
+let values =
+  let parse s =
+    match String.split_on_char ':' s with
+    | [ "best" ] -> Ok Continual.Best
+    | [ "average" ] -> Ok Continual.Average
+    | [ "mixed"; t ] -> (
+        match float_of_string_opt t with
+        | Some t when t >= 0. -> Ok (Continual.Mixed t)
+        | _ -> Error (`Msg ("bad threshold " ^ t)))
+    | _ -> Error (`Msg ("unknown values " ^ s))
+  in
+  Arg.conv
+    (parse, fun ppf v -> Format.pp_print_string ppf (Continual.values_name v))
+
 let enum_of l = Arg.enum (List.map (fun (k, v) -> (k, (k, v))) l)
 
 let cmds =
@@ -183,14 +197,13 @@ let cmds =
                    infoset) or unsafe (both ranges from the last solve).")
         $ Arg.(
             value
-            & opt
-                (list (enum [ ("best", Continual.Best); ("average", Average) ]))
-                [ Continual.Best ]
+            & opt (list values) [ Continual.Best ]
             & info [ "values" ] ~docv:"LIST"
                 ~doc:
-                  "Opponent alternatives: best-response counterfactual values \
-                   against the last solve, or the values of its average \
-                   profile.")
+                  "Opponent alternatives: best (best-response counterfactual \
+                   values against the last solve), average (the values of its \
+                   average profile) or mixed:T (best response where the \
+                   opponent's own reach is below T, average elsewhere).")
         $ Arg.(
             value
             & opt (list bool) [ false ]

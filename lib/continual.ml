@@ -10,10 +10,14 @@ type solver =
   | Public of { baseline : Mccfr.baseline option; epsilon : float }
 
 type gadget = Safe | Unsafe
-type values = Average | Best
+type values = Average | Best | Mixed of float
 
 let gadget_name = function Safe -> "safe" | Unsafe -> "unsafe"
-let values_name = function Average -> "average" | Best -> "best"
+
+let values_name = function
+  | Average -> "average"
+  | Best -> "best"
+  | Mixed th -> Printf.sprintf "mixed:%g" th
 
 let solver_name = function
   | Full a -> Cfr.algorithm_name a
@@ -234,11 +238,18 @@ module Make (G : GAME) = struct
           List.rev entries |> Array.of_list
           |> Array.map (fun e -> { e with reach = e.reach /. z })
         in
+        let average () =
+          Array.map (fun e -> Game.sign o *. value sigma e.h) frontier
+        in
         let u =
           match values with
           | Best -> best o sigma frontier
-          | Average ->
-              Array.map (fun e -> Game.sign o *. value sigma e.h) frontier
+          | Average -> average ()
+          | Mixed th ->
+              let a = average () and b = best o sigma frontier in
+              Array.mapi
+                (fun i e -> if e.own < th then b.(i) else a.(i))
+                frontier
         in
         let sums = Hashtbl.create 8 in
         Array.iteri

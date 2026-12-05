@@ -10,7 +10,7 @@ type solver =
   | Public of { baseline : Mccfr.baseline option; epsilon : float }
 
 type gadget = Safe | Unsafe
-type values = Average | Best
+type values = Average | Best | Mixed of float
 
 val gadget_name : gadget -> string
 val values_name : values -> string

@@ -64,12 +64,12 @@ module Check (G : Continual.GAME) = struct
                     match values with
                     | Continual.Average ->
                         Alcotest.(check (float 1e-9)) "tie" 0. gain
-                    | Best ->
+                    | Best | Mixed _ ->
                         if gain < -1e-9 then
                           Alcotest.failf "%s: alternative below profile" k)
                   keys)
               (C.successors ~values p sigma C.initial))
-          [ Continual.Average; Best ])
+          [ Continual.Average; Best; Mixed 1e-3 ])
       [ Game.P0; P1 ]
 
   let exploitability ?gadget ?values ?keep ?(seed = 0) solver iterations =
@@ -91,6 +91,10 @@ let safe_leduc () =
 let average_plateau () =
   let e, _, _ = L.exploitability ~values:Average cfr_plus 1000 in
   if e < 0.03 then Alcotest.failf "average values: %.6f" e
+
+let mixed_leduc () =
+  let e, _, _ = L.exploitability ~values:(Mixed 1e-3) cfr_plus 1000 in
+  if e > 1e-3 then Alcotest.failf "mixed values: %.6f" e
 
 let unsafe_kuhn () =
   let safe, _, _ = K.exploitability cfr_plus 1000 in
@@ -143,6 +147,7 @@ let tests =
     Alcotest.test_case "gadget alternatives on leduc" `Quick L.gadget_values;
     Alcotest.test_case "safe resolving on leduc" `Quick safe_leduc;
     Alcotest.test_case "average values plateau on leduc" `Quick average_plateau;
+    Alcotest.test_case "off-path best responses fix it" `Quick mixed_leduc;
     Alcotest.test_case "unsafe resolving is exploitable" `Quick unsafe_kuhn;
     Alcotest.test_case "seeded" `Quick seeded;
     Alcotest.test_case "sampled resolving on kuhn" `Quick sampled_kuhn;
