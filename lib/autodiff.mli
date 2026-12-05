@@ -15,6 +15,10 @@ val relu : tape -> t -> t
 val mse :
   tape -> t -> target:float array -> mask:float array -> weight:float array -> t
 
+val huber :
+  tape -> t -> target:float array -> mask:float array -> weight:float array -> t
+
+val zero_sum : tape -> t -> weights:float array -> t
 val softmax : mask:float array -> t -> float array
 
 val cross_entropy :

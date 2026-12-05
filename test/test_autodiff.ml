@@ -27,6 +27,19 @@ let xent _ =
   let target = [| 0.25; 0.75; 0.; 0.2; 0.3; 0.5; 1.; 0.; 0. |] in
   fun tape out -> Autodiff.cross_entropy tape out ~target ~mask ~weight
 
+let huber rng =
+  let target = Array.map (fun x -> 3. *. x) (random rng 9) in
+  fun tape out -> Autodiff.huber tape out ~target ~mask ~weight
+
+let shares = [| 0.5; 0.; 2.; 1.; 1.; 1.; 0.; 0.; 0. |]
+
+let zero_sum rng =
+  let target = random rng 9 in
+  fun tape out ->
+    Autodiff.mse tape
+      (Autodiff.zero_sum tape out ~weights:shares)
+      ~target ~mask ~weight
+
 let gradcheck make () =
   let rng = Rng.make 3 in
   let forward, params = graph rng in
@@ -133,11 +146,38 @@ let naive_matmul () =
   QCheck2.Test.check_exn
     (QCheck2.Test.make ~count:300 ~name:"blocked matmul" gen prop)
 
+let zero_sum_holds () =
+  let rng = Rng.make 5 in
+  let x = Autodiff.const 3 3 (random rng 9) in
+  let y = Autodiff.zero_sum (Autodiff.inference ()) x ~weights:shares in
+  for i = 0 to 1 do
+    let dot = ref 0. in
+    for j = 0 to 2 do
+      dot := !dot +. (shares.((3 * i) + j) *. y.v.((3 * i) + j))
+    done;
+    Alcotest.(check (float 1e-12)) "weighted sum" 0. !dot
+  done;
+  Alcotest.(check (array (float 0.)))
+    "zero weights untouched" (Array.sub x.v 6 3) (Array.sub y.v 6 3)
+
+let huber_regions () =
+  let tape = Autodiff.inference () in
+  let x = Autodiff.const 1 2 [| 0.5; 4. |] in
+  let l =
+    Autodiff.huber tape x ~target:[| 0.; 0. |] ~mask:[| 1.; 1. |]
+      ~weight:[| 1. |]
+  in
+  Alcotest.(check (float 1e-12)) "quadratic plus linear" (0.125 +. 3.5) l.v.(0)
+
 let tests =
   [
     Alcotest.test_case "matmul against triple loop" `Quick naive_matmul;
     Alcotest.test_case "mse gradient" `Quick (gradcheck mse);
     Alcotest.test_case "cross-entropy gradient" `Quick (gradcheck xent);
+    Alcotest.test_case "huber gradient" `Quick (gradcheck huber);
+    Alcotest.test_case "zero-sum gradient" `Quick (gradcheck zero_sum);
+    Alcotest.test_case "zero-sum layer" `Quick zero_sum_holds;
+    Alcotest.test_case "huber regions" `Quick huber_regions;
     Alcotest.test_case "masked entries ignored" `Quick masked_entries_ignored;
     Alcotest.test_case "masked softmax" `Quick softmax;
     Alcotest.test_case "inference tape" `Quick inference_records_nothing;

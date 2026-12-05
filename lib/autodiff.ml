@@ -209,6 +209,59 @@ let mse tape x ~target ~mask ~weight =
         done);
   l
 
+let huber tape x ~target ~mask ~weight =
+  let total = check_loss "Autodiff.huber" x ~target ~mask ~weight in
+  let m = x.cols and n = x.rows * x.cols in
+  let loss = ref 0. in
+  for i = 0 to n - 1 do
+    let e = Float.abs (x.v.(i) -. target.(i)) in
+    let h = if e <= 1. then 0.5 *. e *. e else e -. 0.5 in
+    loss := !loss +. (weight.(i / m) *. mask.(i) *. h)
+  done;
+  let l = node tape 1 1 in
+  l.v.(0) <- !loss /. total;
+  record tape (fun () ->
+      if wants x then
+        for i = 0 to n - 1 do
+          let w = weight.(i / m) *. mask.(i) /. total in
+          let e = Float.min 1. (Float.max (-1.) (x.v.(i) -. target.(i))) in
+          x.g.(i) <- x.g.(i) +. (l.g.(0) *. w *. e)
+        done);
+  l
+
+let zero_sum tape x ~weights =
+  let m = x.cols in
+  if Array.length weights <> x.rows * m then invalid_arg "Autodiff.zero_sum";
+  let y = node tape x.rows m in
+  let total = Array.make x.rows 0. in
+  for i = 0 to x.rows - 1 do
+    let s = ref 0. and dot = ref 0. in
+    for j = 0 to m - 1 do
+      let k = (i * m) + j in
+      s := !s +. weights.(k);
+      dot := !dot +. (weights.(k) *. x.v.(k))
+    done;
+    total.(i) <- !s;
+    let shift = if !s > 0. then !dot /. !s else 0. in
+    for j = 0 to m - 1 do
+      y.v.((i * m) + j) <- x.v.((i * m) + j) -. shift
+    done
+  done;
+  record tape (fun () ->
+      if wants x then
+        for i = 0 to x.rows - 1 do
+          let g = ref 0. in
+          for j = 0 to m - 1 do
+            g := !g +. y.g.((i * m) + j)
+          done;
+          for j = 0 to m - 1 do
+            let k = (i * m) + j in
+            let a = if total.(i) > 0. then weights.(k) /. total.(i) else 0. in
+            x.g.(k) <- x.g.(k) +. y.g.(k) -. (a *. !g)
+          done
+        done);
+  y
+
 let softmax ~mask x =
   let m = x.cols in
   let p = Array.make (x.rows * m) 0. in
