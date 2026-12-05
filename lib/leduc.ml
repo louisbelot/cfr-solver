@@ -131,6 +131,13 @@ let node d a = function
             bets
             (fun bets -> Round2 { hole; board; first; bets }))
 
+let public = function
+  | Start | Dealt _ -> ""
+  | Round1 { bets; _ } -> actions_to_string bets
+  | Round2 { board; first; bets; _ } ->
+      Printf.sprintf "%s/%d:%s" (actions_to_string first) board
+        (actions_to_string bets)
+
 let deck_name d =
   if d = standard then "leduc"
   else if d.suits = 2 then Printf.sprintf "leduc%d" d.ranks

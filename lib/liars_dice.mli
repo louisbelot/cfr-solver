@@ -9,6 +9,10 @@ val holds : config -> int list -> int list -> int -> bool
 
 module Make (_ : sig
   val config : config
-end) : Game.S
+end) : sig
+  include Game.S
+
+  val public : history -> string
+end
 
 val game : config -> (module Game.S)

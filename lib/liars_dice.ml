@@ -99,6 +99,12 @@ struct
           else [ ("liar", Play { rolls; bids; called = true }) ]
         in
         Decision { player; infoset; actions = raises @ call }
+
+  let public = function
+    | Deal -> ""
+    | Play { bids; called; _ } ->
+        String.concat "," (List.rev_map (bid_to_string c) bids)
+        ^ if called then "!" else ""
 end
 
 let game config =
