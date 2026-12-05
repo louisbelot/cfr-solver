@@ -16,3 +16,4 @@ end) : sig
 end
 
 val game : config -> (module Game.S)
+val observable : config -> (module Pos.GAME)

@@ -111,3 +111,8 @@ let game config =
   (module Make (struct
     let config = config
   end) : Game.S)
+
+let observable config =
+  (module Make (struct
+    let config = config
+  end) : Pos.GAME)
