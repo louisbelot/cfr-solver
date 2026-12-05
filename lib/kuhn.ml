@@ -54,3 +54,7 @@ let equilibrium alpha =
       ("Qb", third);
       ("Kb", 1.);
     ]
+
+let public = function
+  | Deal -> ""
+  | Play { moves; _ } -> String.concat "" (List.map move_to_string moves)
