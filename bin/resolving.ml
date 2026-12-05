@@ -38,26 +38,28 @@ type variant = {
 }
 
 let variants names gadgets values keeps =
+  let both = List.mem true keeps && List.mem false keeps in
   List.concat_map
     (fun (name, solver) ->
+      let keeps =
+        match solver with Continual.Full _ -> [ false ] | _ -> keeps
+      in
       List.concat_map
         (fun gadget ->
           List.concat_map
             (fun v ->
               List.filter_map
                 (fun keep ->
-                  match solver with
-                  | Continual.Full _ when keep -> None
-                  | _ when gadget = Continual.Unsafe && v = Continual.Average ->
-                      None
-                  | _ ->
-                      let label =
-                        name
-                        ^ (if gadget = Continual.Unsafe then "/unsafe" else "")
-                        ^ (if v = Continual.Average then "/average" else "")
-                        ^ if keep then "/keep" else ""
-                      in
-                      Some { label; solver; gadget; values = v; keep })
+                  if gadget = Continual.Unsafe && v = Continual.Average then
+                    None
+                  else
+                    let label =
+                      name
+                      ^ (if gadget = Continual.Unsafe then "/unsafe" else "")
+                      ^ (if v = Continual.Average then "/average" else "")
+                      ^ if keep && both then "/keep" else ""
+                    in
+                    Some { label; solver; gadget; values = v; keep })
                 keeps)
             values)
         gadgets)
@@ -157,7 +159,7 @@ let cmds =
         $ Arg.(
             value
             & opt (enum_of games) ("leduc", List.assoc "leduc" games)
-            & info [ "game" ] ~docv:"GAME" ~doc:"kuhn, leduc or leduc5.")
+            & info [ "g"; "game" ] ~docv:"GAME" ~doc:"kuhn, leduc or leduc5.")
         $ Arg.(
             value
             & opt (enum_of Catalog.algorithms) ("cfr+", Cfr.Plus)
