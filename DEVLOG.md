@@ -4086,3 +4086,98 @@ roll at the root and 44% of the 8,192 public states are still unvisited at
 Next: why the sweep hurts late, POS on five-rank Leduc and in the continual
 resolving loop (it is the sampler MCCR uses), and parallel infosets inside a
 public state.
+
+## 2026-12-05: continual resolving
+
+Sustr, Kovarik and Lisy 2019 (AAMAS), "Monte Carlo continual resolving for
+online strategy computation in imperfect information games", with the
+sampled solvers from the last few days doing the re-solves, as Davis,
+Schmid and Bowling 2020 suggest.
+
+Built:
+
+- `Continual.Make` over a `Pos.GAME` plus
+  `observation : player -> history -> string` (Kuhn and Leduc export it). A
+  state is a public state, its histories with our range (chance times our
+  played action probabilities, normalized) and the opponent's reach under
+  the last solve's model, plus one alternative value per opponent augmented
+  infoset (public state plus private view).
+- `gadget`: a `Pos.GAME` built per state. Chance picks a history by our
+  range, the opponent picks `t` (terminal at its alternative) or `f` (the
+  real game below), keys prefixed with `~` and the public state so a kept
+  table never mixes two gadgets. `Unsafe` drops the choice and weights
+  histories by both ranges instead. The first solve is the same gadget with
+  the root as its only history.
+- `successors`: from a solved state, walk forward through our sampled
+  actions, chance and every opponent action to the next public states where
+  we act, and compute the alternatives either from the average profile
+  (`Average`) or with `best`, a best response over the subgame that weights
+  each history by our range (`Best`, the default).
+- `play`: first solve, then one re-solve per public state where the player
+  acts, along every public path; it returns the glued strategy, the first
+  solve, the number of re-solves and the nodes touched. Seeds are a hash of
+  the run seed and the public state, so a run is reproducible.
+- `keep`: each sampled re-solve starts from the previous solver's regrets and
+  average sums (`Table.transfer`, matched by infoset key; `Pos.table`
+  exposes the POS table). Full CFR+ rejects a warm start.
+- `continual` command: games kuhn, leduc, leduc5; any subset of cfr+, os,
+  vr-os, pos, pos-learned, pos-predictive; safe or unsafe gadget; best or
+  average values; keep on or off; CSV and SVG. `Plot.max_series` lets it
+  refuse an SVG with more curves than colours before running.
+
+The bug that turned into the result. The first version used the average
+profile's values, which is what MCCR estimates from samples, and safe CFR+
+resolving on Leduc stalled at 0.043 while the first solve went to 0.00025.
+Per-state checks were all clean: in every gadget, terminating was worth
+exactly what playing on was worth under the old profile, and the re-solve
+never gave the opponent more than its alternatives. So the alternatives
+themselves were too low. The safety argument (Burch, Johanson and Bowling
+2014) needs best-response values, and the average profile's value is only
+close to that where the opponent actually plays. At opponent infosets
+reached with probability near zero, the average strategy is unconstrained
+and its value is low, the re-solve leans on it, and the real opponent goes
+there. Check: average values everywhere except where the opponent's own
+reach is under 1e-3 (78 of 288 alternatives) gives 0.00045, against 0.00056
+with best-response values everywhere and 0.043 with none; at 1e-6 only 13
+switch and it is 0.036. That check is now `Mixed of float` (`--values
+mixed:T`), tested on Leduc; flipping its comparison fails the test. Five-rank Leduc
+has the same plateau (0.028 vs 0.00033 at 1,000 CFR+ iterations, 156
+re-solves).
+
+Checks:
+
+- `best` at the root equals `Best_response.value` to 1e-9 on Kuhn and
+  Leduc, for both players.
+- Gadget consistency on Kuhn and Leduc for every next state of both seats:
+  probabilities sum to 1, with average values each single `t` deviation is
+  worth exactly playing on (1e-9), with best-response values never less.
+- Safe CFR+ resolving on Leduc under 1e-3 at 1,000 iterations, 144 infosets
+  per seat, 48 re-solves; average values above 0.03; unsafe on Kuhn above
+  0.1 while safe is under 1e-3; same seed gives the same strategy and node
+  count; POS resolving on Kuhn improves 3x from 100 to 3,000 iterations with
+  and without keep; `Table.transfer` reproduces regrets and sums exactly.
+- Mutations: flipping the argmax in `best` fails five tests. The commit
+  that adds `Continual` builds on its own (worktree).
+- Full suite: 629 tests pass in 302 s; `dune build @fmt` clean.
+
+Results, Leduc, both seats, exact best response:
+
+- CFR+ re-solves (1 run, deterministic), iterations per solve 100 / 1,000 /
+  3,000 / 10,000: first solve 0.0134 / 0.000252 / 0.0000367 / 0.0000054,
+  safe resolving 0.0246 / 0.000555 / 0.000165 / 0.0000452, average values
+  0.0441 / 0.0434 / 0.0430 / 0.0432, unsafe 0.600 / 0.754 / 0.724 / 0.706.
+- Sampled, CFR+ weighting, 4 seeds, 10^5 iterations per solve (first solve,
+  resolving, resolving with keep): os 0.334 / 0.327 / 0.235, vr-os 0.0660 /
+  0.0722 / 0.0600, pos 0.259 / 0.196 / 0.134, pos-learned 0.00704 / 0.0141 /
+  0.0152, pos-predictive 0.00738 / 0.0164 / 0.0144. By nodes POS with
+  learned baselines and VR outcome sampling tie (0.075 at 7.6x10^5 nodes per
+  solve vs 0.072 at 7.1x10^5). Re-solving beats the first solve while it is
+  poor (10^3 iterations: 0.78 to 1.12 vs 1.7 to 2.2) and costs about 2x once
+  it is good; keep helps early and is a wash at the end for the baseline
+  solvers, as Sustr et al. found. Predictive and learned tie.
+
+Next: sampled opponent values (Sustr et al.'s weighted estimator, eq. 6)
+with a fix for the off-path problem, e.g. best-response values only below a
+reach threshold, or exploration in the re-solve; depth-limited re-solving
+with a value function; continual resolving on Liar's dice and in the
+phantom tic-tac-toe online setting.
