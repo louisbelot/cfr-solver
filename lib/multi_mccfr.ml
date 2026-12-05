@@ -60,6 +60,8 @@ module Make (G : Multi.S) = struct
         invalid_arg "Multi_mccfr.create: clip must be at least 1"
     | _ -> ());
     Mccfr.check_baseline "Multi_mccfr" baseline;
+    if baseline = Some Mccfr.Predictive then
+      invalid_arg "Multi_mccfr.create: predictive baselines";
     if pooled && baseline = None then
       invalid_arg "Multi_mccfr.create: pooled needs a baseline";
     let tree = Multi_tree.build (module G) in
