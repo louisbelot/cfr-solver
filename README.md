@@ -4094,8 +4094,8 @@ minor collections: 1.8 s with no workers, 31.6 s with 15 parked, measured by
 `Gc.quick_stat`). With three parked workers the slowdown is only 1.3x, which
 is why nobody saw it before. `Pool.release` joins the workers and leaves the
 pool usable (the next `run` spawns them again, about 50 ms for 15 domains);
-`Value_net.label` and `Deep_cfr.train` call it when their parallel part is
-done. The earlier timing of the net leaves above (106 s for a 3,000-iteration
+`Value_net.label` and `Deep_cfr.train` called it when their parallel part was
+done, until the pool learned to retire idle workers by itself (below). The earlier timing of the net leaves above (106 s for a 3,000-iteration
 run) was taken in the slowed process; with the release, net leaves at 1,000
 iterations per solve take 1.5 s against 235 s for exact leaves.
 
@@ -4106,6 +4106,153 @@ current queries exactly on a linear leaf and differ on solved ones, the
 recorder keeps exactly every k-th call with copied ranges and passes values
 through untouched, recorded situations are round-2 starts, `label` agrees
 with `sample`, and a released pool runs again with fresh workers.
+
+### CFR-AVG as Theorem 5 states it
+
+The differenced CFR-AVG above is the version ReBeL ran in its experiments.
+Its Theorem 5 (Brown et al. 2020, appendix I) covers a different one: on
+iteration t, each leaf is the root of a subgame solved exactly at the public
+belief state that the average policy reaches, and the values passed back up
+are the values of that solved subgame when the trunk plays its current
+iterate. So the leaf has to deal with two pairs of ranges at once. It solves
+at the average ones and is evaluated at the current ones. A value net that
+maps ranges to values can't do that, which is why the paper switched to the
+differenced update. An exact leaf can.
+
+- `Lookahead.solver` returns an evaluator instead of values. It solves the
+  round-2 subgame at the given ranges and hands back a function from ranges
+  to the values of that fixed solution: one walk of the subgame with its
+  average strategy. Tests check that the evaluator is linear in the
+  opponent's reach, zero-sum at any pair of ranges, and within 1e-3 of the
+  best-response values at the ranges it was solved at (1,000 iterations).
+- `~query:Solved` keeps the same per-leaf weighted reach sums as `Mean`,
+  solves at the average reach and evaluates at the current reach. On a
+  linear leaf it gives exactly the CFR-D solve.
+- `Lookahead.warm_solver` is the warm leaf with an evaluator. `Lookahead.on_policy`
+  is the control: the same exact solve at the current ranges, returning the
+  solution's own values instead of best responses (`--leaves policy`).
+
+```
+$ dune exec cfr-solver -- deepstack -g leduc --leaves exact,warm --query current,mean,solved --warm 30 --iterations 30,100,300,1000 --csv docs/solved-leduc.csv
+$ dune exec cfr-solver -- deepstack -g leduc5 --leaves exact,warm --query current,mean,solved --warm 30 --iterations 30,100,300,1000 --csv docs/solved-leduc5.csv
+$ dune exec cfr-solver -- deepstack -g leduc --leaves full,exact,policy --query current,solved --iterations 30,100,300,1000 --csv docs/cfravg-leduc.csv --svg docs/cfravg-leduc.svg
+$ dune exec cfr-solver -- deepstack -g leduc5 --leaves policy --iterations 30,100,300,1000 --csv docs/policy-leduc5.csv
+```
+
+| game | leaves | query | 30 | 100 | 300 | 1,000 |
+|---|---|---|---:|---:|---:|---:|
+| leduc | exact, 200 | current | 0.112 | 0.0310 | 0.0126 | 0.00672 |
+| leduc | exact, 200 | mean | 0.0868 | 0.0629 | 0.0364 | 0.0204 |
+| leduc | exact, 200 | solved | 0.0807 | 0.0180 | 0.00583 | 0.00185 |
+| leduc | policy, 200 | current | 0.141 | 0.137 | 0.0870 | 0.0956 |
+| leduc | warm, 30 | current | 0.105 | 0.0571 | 0.0410 | 0.0303 |
+| leduc | warm, 30 | mean | 0.0896 | 0.0642 | 0.0590 | 0.0566 |
+| leduc | warm, 30 | solved | 0.0671 | 0.0262 | 0.0218 | 0.0222 |
+| leduc5 | exact, 200 | current | 0.0766 | 0.0134 | 0.00327 | 0.000918 |
+| leduc5 | exact, 200 | mean | 0.0754 | 0.0269 | 0.0151 | 0.00911 |
+| leduc5 | exact, 200 | solved | 0.0667 | 0.00840 | 0.00146 | 0.000627 |
+| leduc5 | policy, 200 | current | 0.124 | 0.120 | 0.109 | 0.103 |
+| leduc5 | warm, 30 | current | 0.0689 | 0.0134 | 0.0100 | 0.00908 |
+| leduc5 | warm, 30 | mean | 0.0679 | 0.0257 | 0.0350 | 0.0521 |
+| leduc5 | warm, 30 | solved | 0.0623 | 0.0113 | 0.00568 | 0.00494 |
+
+![CFR-AVG as Theorem 5 states it, on Leduc](docs/cfravg-leduc.svg)
+
+The sound version wins at every budget on both decks. On three ranks it
+reaches 0.00185 at 1,000 iterations per solve against 0.0067 for CFR-D, 3.6x
+lower, with the same number of leaf solves (the evaluation is one extra walk
+of a small subgame, and the two runs took 405 s and 387 s side by side). On
+five ranks it is 0.00063 against 0.00092. It also helps warm leaves (0.022
+against 0.030 on Leduc, 0.0049 against 0.0091 on five ranks), where the
+differenced version made them worse. This is the opposite of ReBeL's figure
+6, where the sound version lost to CFR-D on turn endgame hold'em with an
+oracle net. One difference that may matter: the CFR-D leaves here return
+best-response values against the subgame average, as DeepStack does, and
+not the values of the equilibrium.
+
+The policy control separates the two changes, and it is bad: 0.096 at 1,000
+on Leduc and 0.103 on five ranks, barely moving after 100 iterations. So the
+gain comes from where the leaf is solved, not from returning the solution's
+own values. A likely reason: CFR+ keeps zeroing regrets, so the current
+iterate often brings no weight at all of some hand to a leaf. The subgame
+solve then plays that hand arbitrarily and its on-policy value says nothing
+about what the hand is worth. The average reach almost never has such holes.
+
+ReBeL also points out that the average policy moves slowly, so a CFR-AVG leaf
+could reuse old answers instead of solving on every iteration.
+`Lookahead.recycled ~growth` tries that: a leaf is re-solved only when its
+call count reaches the next term of a geometric schedule (every call while
+the ratio adds less than one call, then call c, ceil(g c) and so on), and
+between solves the last solution is evaluated at the current ranges.
+
+```
+$ dune exec cfr-solver -- deepstack -g leduc --leaves exact --query solved --recycle 1.1 --iterations 30,100,300,1000,3000
+$ dune exec cfr-solver -- deepstack -g leduc --leaves exact --query solved --recycle 1.02 --iterations 100,300,1000
+```
+
+It doesn't work. With a ratio of 1.1 (about 70 solves per leaf in a
+1,000-iteration re-solve instead of 2,000) Leduc stalls between 0.044 and
+0.057 and five ranks near 0.010. With 1.02 (about 250 solves) it reaches
+0.018 on Leduc and 0.0031 on five ranks at 300 iterations, then gets worse
+at 1,000 (0.025 and 0.0054). The theorem needs the subgame solved at the
+current average, and a subgame equilibrium can move a long way for a small
+change in ranges, so a solution from a few iterations back can be far from
+the one the trunk should be playing against. The runs are in
+`docs/recycle-leduc.csv` and `docs/recycle-leduc5.csv`.
+
+### Pool workers that retire
+
+`Pool.release` after every parallel phase fixed the parked-domain cost, but
+every call site had to remember it. The pool now does it itself. A worker
+that finishes a job spins on an atomic for `linger` seconds (10 ms by
+default), polling safepoints the whole time, so a stop-the-world collection
+never waits on it. If no job comes, it takes the lock, looks once more,
+marks its slot dead and returns, and its domain ends. `run` respawns dead
+slots under the same lock before it publishes the job, so a worker either
+sees the new job or has already marked itself dead and gets replaced. The job,
+its party count and a closed flag sit in one immutable record behind a
+single atomic, so a slow worker can never pair a new job with an old party
+count. The caller waits by spinning on an atomic count of unfinished
+parties instead of a condition variable, which keeps it out of a blocking
+section while the workers allocate.
+
+`bench pool [linger] [domains]` measures three things: 2,000,000 small list
+allocations on the main domain right after a parallel run (397 minor
+collections), 2,000 back-to-back runs of a tiny job, and five rounds of a
+parallel phase followed by a serial one. Old and new pool, run alternately
+on a machine that other jobs already kept at about 98% CPU (16 logical
+cores):
+
+| domains | pool | serial loop after a run | back-to-back run | 5 x (parallel, serial) |
+|---:|---|---:|---:|---:|
+| 4 | old | 90 ms | 21.1 us | 142 ms |
+| 4 | new | 92 ms | 1.5 us | 150 ms |
+| 8 | old | 105 ms | 45.9 us | 295 ms |
+| 8 | new | 138 ms | 25.8 us | 328 ms |
+| 16 | old | 6,741 ms | 185 us | 15,866 ms |
+| 16 | new | 194 ms | 2,349 us | 7,026 ms |
+
+The same serial loop in a fresh process takes 85 to 200 ms on that machine.
+Parked workers only hurt when the domains cover every logical core: at 4 and
+8 the old pool's serial loop runs at fresh speed, at 16 each minor collection
+costs about 17 ms. The new pool takes that away. Dispatch is 14x faster at 4
+domains, but at 16 on the busy machine it is 13x slower: a spinning worker
+that the OS has descheduled holds up the job until its next time slice, while
+a parked one gets woken by the scheduler. Deep CFR on Leduc (3 iterations,
+1,000 traversals, 500 steps per network) runs in the same time with the old
+pool and its explicit releases as with the new one without them: 3.9 and 4.4 s
+against 4.2 and 4.4 s on 4 domains, 3.7 and 3.8 s against 4.2 and 3.9 s on 8.
+A 16-domain Deep CFR run with the old pool had not finished after 10 minutes
+on the busy machine and was stopped, so that case is still unmeasured.
+
+Tests: solved queries match CFR-D on a linear leaf and need a solver, the
+evaluator is linear, zero-sum and close to best response at its own ranges,
+solved queries converge on Leduc (more than 3x lower exploitability from 10 to
+200 iterations, under 0.02), recycling with ratio 1 is identical to plain
+solving and ratio 2 solves at calls 1, 2, 4, 8, ... per position; idle
+workers retire and later runs respawn them, 300 runs with zero linger and
+changing party counts each run every index once, and a negative or NaN
+linger is refused.
 
 ## Card abstraction
 
