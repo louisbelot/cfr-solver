@@ -240,6 +240,7 @@ let train (s : t) memory own ~loss ~steps ~hidden ~batch ~lr =
         end;
         Spin_barrier.await barrier
       done);
+  Pool.release (Pool.default ());
   let rows = Array.length own in
   let input = Array.concat (Array.to_list (Array.map (fun i -> s.x.(i)) own)) in
   Mlp.predict net ~rows input
