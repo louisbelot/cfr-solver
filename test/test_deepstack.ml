@@ -72,6 +72,13 @@ let depth_limited_improves () =
   and eb = Deepstack.exploitability deck b.strategy in
   if not (eb < ea && eb < 0.08) then Alcotest.failf "30: %g, 100: %g" ea eb
 
+let label_matches_sample () =
+  let s = Value_net.situation deck (Rng.make 5) in
+  let a = Value_net.sample ~iterations:30 deck (Rng.make 5)
+  and b = (Value_net.label ~domains:2 ~iterations:30 deck [| s; s |]).(1) in
+  Alcotest.(check (array (float 0.))) "v0" a.v0 b.v0;
+  Alcotest.(check (array (float 0.))) "v1" a.v1 b.v1
+
 let tests =
   [
     Alcotest.test_case "random ranges" `Quick ranges_sum_to_one;
@@ -85,4 +92,5 @@ let tests =
       iterates_beat_average;
     Alcotest.test_case "depth-limited resolving improves" `Quick
       depth_limited_improves;
+    Alcotest.test_case "label matches sample" `Quick label_matches_sample;
   ]

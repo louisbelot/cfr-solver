@@ -6,10 +6,25 @@ type example = {
   v1 : float array;
 }
 
+type situation = {
+  at : Leduc_tree.position;
+  q0 : float array;
+  q1 : float array;
+}
+
 type t
 
 val range : Rng.t -> Leduc.deck -> int -> float array
+val situation : Leduc.deck -> Rng.t -> situation
+val solve : iterations:int -> Leduc.deck -> situation -> example
 val sample : iterations:int -> Leduc.deck -> Rng.t -> example
+
+val label :
+  ?domains:int ->
+  iterations:int ->
+  Leduc.deck ->
+  situation array ->
+  example array
 
 val generate :
   ?domains:int ->

@@ -31,7 +31,9 @@ let range rng (deck : Leduc.deck) board =
   split 0 deck.ranks 1.;
   r
 
-let sample ~iterations (deck : Leduc.deck) rng =
+type situation = { at : position; q0 : float array; q1 : float array }
+
+let situation (deck : Leduc.deck) rng =
   let board = Rng.int rng deck.ranks in
   let position =
     {
@@ -40,22 +42,33 @@ let sample ~iterations (deck : Leduc.deck) rng =
       bets = [];
     }
   in
-  let r0 = range rng deck board and r1 = range rng deck board in
-  let v0, v1 = Lookahead.exact ~iterations deck position r0 r1 in
-  { position; r0; r1; v0; v1 }
+  let q0 = range rng deck board and q1 = range rng deck board in
+  { at = position; q0; q1 }
 
-let generate ?(domains = Domain.recommended_domain_count ()) ~seed ~iterations
-    deck count =
+let solve ~iterations deck s =
+  let v0, v1 = Lookahead.exact ~iterations deck s.at s.q0 s.q1 in
+  { position = s.at; r0 = s.q0; r1 = s.q1; v0; v1 }
+
+let sample ~iterations deck rng = solve ~iterations deck (situation deck rng)
+
+let label ?(domains = Domain.recommended_domain_count ()) ~iterations deck
+    situations =
+  let count = Array.length situations in
   let out = Array.make count None in
   let k = max 1 (min domains count) in
   Pool.run (Pool.default ()) k (fun j ->
       let i = ref j in
       while !i < count do
-        let rng = Rng.make ((seed * 1_000_003) + !i) in
-        out.(!i) <- Some (sample ~iterations deck rng);
+        out.(!i) <- Some (solve ~iterations deck situations.(!i));
         i := !i + k
       done);
+  Pool.release (Pool.default ());
   Array.map Option.get out
+
+let generate ?domains ~seed ~iterations deck count =
+  label ?domains ~iterations deck
+    (Array.init count (fun i ->
+         situation deck (Rng.make ((seed * 1_000_003) + i))))
 
 let total = Array.fold_left ( +. ) 0.
 
