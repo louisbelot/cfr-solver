@@ -13,7 +13,7 @@ let position_of = function
   | Decision { position; _ } | Leaf { position; _ } -> position
   | Chance _ | Folded _ | Showdown _ -> invalid_arg "Deepstack: not a state"
 
-let play ?(values = Iterates) ?leaf ?query deck ~iterations us =
+let play ?(values = Iterates) ?leaf ?solver ?query deck ~iterations us =
   let them = Game.other us in
   let ours (s : Lookahead.snapshot) =
     match us with Game.P0 -> s.r0 | P1 -> s.r1
@@ -26,7 +26,10 @@ let play ?(values = Iterates) ?leaf ?query deck ~iterations us =
     let limit = Option.is_some leaf && Option.is_none position.board in
     let tree = Leduc_tree.build ~limit deck position in
     let t =
-      Lookahead.create ?leaf:(Option.map (fun f -> f ()) leaf) ?query tree root
+      Lookahead.create
+        ?leaf:(Option.map (fun f -> f ()) leaf)
+        ?solver:(Option.map (fun f -> f ()) solver)
+        ?query tree root
     in
     Lookahead.run t iterations;
     let snaps =
@@ -69,9 +72,9 @@ let exploitability deck sigma =
   let module B = Best_response.Make (G) in
   B.exploitability sigma
 
-let both ?values ?leaf ?query deck ~iterations =
-  let a = play ?values ?leaf ?query deck ~iterations P0
-  and b = play ?values ?leaf ?query deck ~iterations P1 in
+let both ?values ?leaf ?solver ?query deck ~iterations =
+  let a = play ?values ?leaf ?solver ?query deck ~iterations P0
+  and b = play ?values ?leaf ?solver ?query deck ~iterations P1 in
   {
     strategy = Strategy.union a.strategy b.strategy;
     resolves = a.resolves + b.resolves;
