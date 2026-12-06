@@ -1,0 +1,5 @@
+variant,iterations,resolves,leaf_calls,exploitability,seconds
+policy/iterates,30,182,5795,0.12425535,32.15
+policy/iterates,100,182,19095,0.12034825,47.81
+policy/iterates,300,182,57095,0.10885450,131.28
+policy/iterates,1000,182,190095,0.10285648,428.31

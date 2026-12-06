@@ -1,0 +1,9 @@
+variant,iterations,resolves,leaf_calls,exploitability,seconds
+exact/iterates/solved/x1.1,30,182,5795,0.06504660,4.58
+exact/iterates/solved/x1.1,100,182,19095,0.01494216,8.83
+exact/iterates/solved/x1.1,300,182,57095,0.01033794,12.13
+exact/iterates/solved/x1.1,1000,182,190095,0.01015102,16.79
+exact/iterates/solved/x1.1,3000,182,570095,0.01350629,23.86
+exact/iterates/solved/x1.02,100,182,19095,0.00835032,23.41
+exact/iterates/solved/x1.02,300,182,57095,0.00308379,36.74
+exact/iterates/solved/x1.02,1000,182,190095,0.00542425,48.46

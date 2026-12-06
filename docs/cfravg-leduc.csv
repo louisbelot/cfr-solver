@@ -1,0 +1,17 @@
+variant,iterations,resolves,leaf_calls,exploitability,seconds
+full/iterates,30,112,0,0.09315566,0.03
+full/iterates,100,112,0,0.01449000,0.10
+full/iterates,300,112,0,0.00215800,0.26
+full/iterates,1000,112,0,0.00049149,0.86
+exact/iterates,30,112,3477,0.11201760,5.18
+exact/iterates,100,112,11457,0.03096306,17.22
+exact/iterates,300,112,34257,0.01262751,52.17
+exact/iterates,1000,112,114057,0.00672030,172.81
+exact/iterates/solved,30,112,3477,0.08072760,5.22
+exact/iterates/solved,100,112,11457,0.01799082,17.21
+exact/iterates/solved,300,112,34257,0.00582512,51.27
+exact/iterates/solved,1000,112,114057,0.00184929,171.19
+policy/iterates,30,112,3477,0.14068774,5.18
+policy/iterates,100,112,11457,0.13684651,17.16
+policy/iterates,300,112,34257,0.08702572,51.12
+policy/iterates,1000,112,114057,0.09560752,174.80
