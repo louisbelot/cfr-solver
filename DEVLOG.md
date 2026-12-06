@@ -4297,3 +4297,86 @@ Next: warm-started leaf solvers to see whether the three-rank trunk speeds
 up when the leaf answers move smoothly; a value net trained on ranges from
 actual play instead of random splits (ReBeL-style); depth-limited re-solving
 on the hold'em turn with a river network.
+
+## 2026-12-05 (night): smoother leaves, nets trained where search asks
+
+Follow-up to the depth-limited resolving above: test the jumpy-leaves guess
+for the slow three-rank trunk, and train the value net on the situations
+search actually asks about (ReBeL, Brown et al. 2020; DAgger, Ross, Gordon
+and Bagnell 2011).
+
+Built:
+
+- `Lookahead.warm`: a leaf that keeps one solver per position for the whole
+  re-solve. `Lookahead.t.root` is now mutable so the solver can move to new
+  ranges; `restart` clears the average (strategy sums, gadget sums, iterate
+  values, weights) and keeps regrets. `~keep:true` keeps the average too.
+- `Lookahead.create ~query:Mean`: CFR-AVG with ReBeL's differenced update.
+  Per leaf and per player the lookahead keeps the weighted sums of both reach
+  vectors and the last answer; the leaf is asked at the average reach and
+  the player's values come back as `(W_t a_t - W_(t-1) a_(t-1)) / w_t`.
+  Only the training walks use it; the view walks already run on the average
+  profile.
+- `Deepstack.play ?leaf` takes a factory now (`unit -> Lookahead.leaf`), one
+  leaf per re-solve, so stateful leaves don't leak between re-solves.
+- `Value_net.situation`/`solve`/`label`: generation split into drawing a
+  situation and labeling it. The random draws are unchanged (same rng use,
+  same `let ... and ...`), so `generate` gives the same data as before.
+- `Rebel.record` and `Rebel.situations`: record every k-th leaf query of a
+  resolving run.
+- `Pool.release`, called by `Value_net.label` and `Deep_cfr.train`.
+- CLI: `deepstack --leaves warm --warm N --query current,mean`, and a
+  `rebel` command (oracle, mixed, random and DAgger rounds, CSV and SVG).
+
+What happened, in order:
+
+1. Warm leaves that keep their average: 0.14 to 0.17 on Leduc at every budget,
+   no convergence. The average mixes old-range strategies; best responses to
+   it are wrong for the current ranges. Restarting the average fixed it.
+2. Restarted warm leaves converge but stay behind exact leaves (Leduc at
+   1,000: warm 30 0.030, exact 200 0.0067), and are 7x cheaper per call.
+   At fixed ranges the leaf solution after 50 warm calls of 20 iterations is
+   0.0107 from equilibrium, a fresh 20-iteration solve 0.0187, 1,000
+   iterations 0.00015: warm regrets buy 2x, the short average is the floor.
+   The first version of that test compared per-hand best-response values to
+   a long solve within 5e-3 and failed at 0.026; per-hand values of a short
+   average are just that noisy, so the test checks the range-weighted gap.
+3. CFR-AVG is better at 30 iterations (0.087 vs 0.112) and worse from 100 on
+   (0.020 vs 0.0067 at 1,000 on Leduc, 0.0091 vs 0.00092 on five ranks). The
+   difference multiplies the leaf error by about t/2. With warm leaves it is
+   worse still and gets worse with more iterations on five ranks (0.026 at
+   100, 0.052 at 1,000). So neither smoothing fixes the slow trunk.
+4. The data loop was 10x slower than expected (690 s to collect queries a
+   70 s run makes). A scratch timing of one exact-leaf resolving job: 5.7 s
+   in a fresh process, 73.6 s after a 16-domain `Pool.run`, 6.8 s after
+   `Pool.shutdown`; after a 4-domain run (3 parked) 7.3 s. A shorter job does
+   1,456 minor collections either way, in 1.8 s fresh and 31.6 s with 15
+   parked domains, so about 20 ms per collection: OCaml
+   5's minor GC is stop-the-world, parked domains answer through their backup
+   threads, and on Windows that costs a timer tick or so. Spawning and
+   joining 15 domains costs about 50 ms, so `release` after coarse parallel
+   phases is cheap. Deep CFR on Leduc with 16 domains (5 iterations, 2,000
+   traversals): 8.1 s before, 5.0 s after, measured back to back while other
+   runs were going, so treat the ratio as rough. The 106 s for the net run
+   in the depth-limited table was taken in a slowed process too.
+5. Value net data. Random net (DeepStack's situations): error 0.056 on random
+   held-out, 0.053 on held-out play queries, exploitability floor 0.06.
+   Oracle net (3,418 queries from exact-leaf resolving): play error 0.016,
+   exploitability 0.015 at 1,000, but 0.24 error on random situations. With
+   every third query (11,394) its play error dropped to 0.012 and resolving
+   went to 0.66: early-iteration ranges are off its data and the trunk
+   follows the garbage. DAgger from the random net, every 10th query:
+   0.0297, 0.0270, 0.0243 at 1,000 after one, two, three rounds, play error
+   0.037, 0.032, 0.028. Mixed (random plus oracle) 0.035, noisier across
+   budgets. Every 3rd query for DAgger (one earlier run): 0.035, 0.045,
+   0.037, worse and not monotone; one seed, so no conclusion from it.
+
+Checks: full suite 657 tests pass (342 s next to two experiment runs), including
+the new warm, mean-query, recorder, label and pool tests listed in the
+README. `dune build @fmt` clean.
+
+Next: CFR-AVG the way Theorem 5 states it (solve at the average PBS, evaluate
+that subgame strategy at the current ranges), which needs a leaf that returns
+an evaluator; ReBeL with bootstrapped targets on five-rank Leduc with a
+second depth limit inside round 2; pool workers that don't cost a timer tick
+per minor GC while parked.
