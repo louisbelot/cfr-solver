@@ -43,3 +43,4 @@ val add_rows :
 
 val to_strategy : t -> Strategy.t
 val exact : iterations:int -> Leduc.deck -> leaf
+val warm : ?keep:bool -> iterations:int -> Leduc.deck -> unit -> leaf
