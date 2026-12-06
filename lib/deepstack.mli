@@ -6,7 +6,8 @@ type result = { strategy : Strategy.t; resolves : int; leaf_calls : int }
 
 val play :
   ?values:values ->
-  ?leaf:Lookahead.leaf ->
+  ?leaf:(unit -> Lookahead.leaf) ->
+  ?query:Lookahead.query ->
   Leduc.deck ->
   iterations:int ->
   Game.player ->
@@ -14,7 +15,8 @@ val play :
 
 val both :
   ?values:values ->
-  ?leaf:Lookahead.leaf ->
+  ?leaf:(unit -> Lookahead.leaf) ->
+  ?query:Lookahead.query ->
   Leduc.deck ->
   iterations:int ->
   result

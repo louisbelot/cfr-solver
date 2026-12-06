@@ -43,8 +43,10 @@ let run (name, deck) leaves values budgets inner samples steps hidden seed csv
       let leaf =
         match l with
         | Full -> None
-        | Exact -> Some (Lookahead.exact ~iterations:inner deck)
-        | Net -> Some (Value_net.leaf (Lazy.force net))
+        | Exact -> Some (fun () -> Lookahead.exact ~iterations:inner deck)
+        | Net ->
+            let net = Lazy.force net in
+            Some (fun () -> Value_net.leaf net)
       in
       let points =
         List.map
