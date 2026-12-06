@@ -3929,10 +3929,10 @@ $ dune exec cfr-solver -- deepstack -g leduc5 --iterations 30,100,300,1000,3000 
 |---|---|---:|---:|---:|---:|---:|---:|
 | leduc | full depth | 0.0932 | 0.0145 | 0.00216 | 0.000492 | 0.000124 | 3 |
 | leduc | exact | 0.112 | 0.0310 | 0.0126 | 0.00672 | 0.00401 | 771 |
-| leduc | net | 0.109 | 0.0608 | 0.0607 | 0.0642 | 0.0627 | 106 |
+| leduc | net | 0.109 | 0.0608 | 0.0607 | 0.0642 | 0.0627 | 6.2 |
 | leduc5 | full depth | 0.0956 | 0.0114 | 0.00193 | 0.000244 | 0.0000683 | 8 |
 | leduc5 | exact | 0.0766 | 0.0134 | 0.00327 | 0.000918 | 0.000873 | 1,193 |
-| leduc5 | net | 0.103 | 0.0579 | 0.0559 | 0.0567 | 0.0582 | 215 |
+| leduc5 | net | 0.103 | 0.0579 | 0.0559 | 0.0567 | 0.0582 | 10.6 |
 
 ![Depth-limited continual resolving on Leduc](docs/deepstack-leduc.svg)
 
@@ -3955,8 +3955,9 @@ smoothly.
 The network sets its own floor, and the floor follows its error. On Leduc a
 64x64 net with held-out error 0.078 (mean absolute error per hand, in
 stakes, weighted by range) stops at 0.10; 128x128x128 at 0.056 stops at
-0.061. On five ranks the same two nets have errors 0.103 and 0.076 and stop around 0.078 and 0.057. A net call is 7x cheaper than an exact leaf (106 s against
-771 s for the 3,000-iteration Leduc run), but at this size the exact solve
+0.061. On five ranks the same two nets have errors 0.103 and 0.076 and stop around 0.078 and 0.057. A net call is about 120x cheaper than an exact leaf (6.2 s against
+771 s for the 3,000-iteration Leduc run; the 106 s first measured here was a
+slowdown from parked worker domains, explained below), but at this size the exact solve
 is cheap anyway; the point of the net is that it stays the same size when
 the subgame below it doesn't.
 
@@ -3970,6 +3971,141 @@ the network output is zero-sum and homogeneous in the opponent's range mass,
 training cuts held-out error by more than half, and iterate values beat
 average values by more than 3x at 300 iterations. Autodiff's two new pieces
 are gradient-checked against finite differences.
+
+### Smoother leaves, and where the value net is trained
+
+With exact leaves the three-rank trunk converges slowly (0.0067 at 1,000
+iterations per solve, against 0.00049 at full depth). The guess above was that
+the leaf answers jump from one outer iteration to the next. Two ways to make
+them move smoothly:
+
+- `Lookahead.warm`: one solver per leaf position, kept for the whole re-solve.
+  Each call moves its root to the new ranges, runs a few more CFR+ iterations
+  from the stored regrets and returns best-response values. Keeping the
+  average strategy across calls as well (`~keep:true`) never converges on
+  Leduc (0.14 to 0.17 at every budget): that average mixes strategies
+  computed for old ranges, and the best response exploits the lag. The
+  default keeps the regrets and restarts the average on every call.
+- `~query:Mean`, the CFR-AVG of Brown et al. (2020, ReBeL, appendix I): ask the
+  leaf about the average reach instead of the current one, then difference
+  the answers back to the current iterate,
+  `v_t = (W_t v(avg_t) - W_(t-1) v(avg_(t-1))) / w_t`, with the trunk's linear
+  weights. The lookahead keeps the weighted reach sums per leaf and player,
+  so the identity is exact when the leaf is linear in the opponent's reach.
+  A test runs a showdown-shaped linear leaf both ways and gets the same solve
+  to 1e-9. This is the differenced version the paper used in its
+  experiments, not the one its Theorem 5 covers.
+
+```
+$ dune exec cfr-solver -- deepstack -g leduc --leaves full,exact,warm --query current,mean --warm 30 --iterations 30,100,300,1000 --csv docs/leaves-leduc.csv --svg docs/leaves-leduc.svg
+$ dune exec cfr-solver -- deepstack -g leduc5 --leaves full,exact,warm --query current,mean --warm 30 --iterations 30,100,300,1000 --csv docs/leaves-leduc5.csv
+```
+
+| game | leaves | query | 30 | 100 | 300 | 1,000 | seconds at 1,000 |
+|---|---|---|---:|---:|---:|---:|---:|
+| leduc | full depth | | 0.0932 | 0.0145 | 0.00216 | 0.000492 | 0.9 |
+| leduc | exact, 200 | current | 0.112 | 0.0310 | 0.0126 | 0.00672 | 235 |
+| leduc | exact, 200 | mean | 0.0868 | 0.0629 | 0.0364 | 0.0204 | 221 |
+| leduc | warm, 30 | current | 0.105 | 0.0571 | 0.0410 | 0.0303 | 35 |
+| leduc | warm, 30 | mean | 0.0896 | 0.0642 | 0.0590 | 0.0566 | 33 |
+| leduc5 | full depth | | 0.0956 | 0.0114 | 0.00193 | 0.000244 | 2.5 |
+| leduc5 | exact, 200 | current | 0.0766 | 0.0134 | 0.00327 | 0.000918 | 472 |
+| leduc5 | exact, 200 | mean | 0.0754 | 0.0269 | 0.0151 | 0.00911 | 317 |
+| leduc5 | warm, 30 | current | 0.0689 | 0.0134 | 0.0100 | 0.00908 | 62 |
+| leduc5 | warm, 30 | mean | 0.0679 | 0.0257 | 0.0350 | 0.0521 | 65 |
+
+![Leaf variants on Leduc](docs/leaves-leduc.svg)
+
+Neither helps past the first few dozen iterations. CFR-AVG wins at 30 (0.087
+against 0.112 on Leduc) and then falls behind: the difference multiplies
+whatever error the leaf has by about t/2, and a 200-iteration solve has an
+error per call that does not shrink as the trunk converges. Warm leaves are
+7x cheaper per call, but they return values that are not as good. At fixed
+ranges, 50 warm calls of 20 iterations leave the leaf solution 0.0107 away
+from equilibrium (sum of the two best-response values), one fresh 20-iteration
+solve 0.0187 and a 1,000-iteration solve 0.00015. So the warm regrets help
+about 2x, and the short average is the limit. On five ranks warm leaves stop
+near 0.009, where 30-iteration averages put their floor. These results rule
+out the cheap fixes for the slow three-rank trunk; they do not explain it.
+
+The second half is the value network. DeepStack trains on random situations:
+ranges from recursive random splits over hands sorted by strength on the
+board. The leaves of a depth-limited re-solve see something else, round-1
+reach ranges, close to monotone in card rank and independent of the board.
+ReBeL (Brown et al. 2020) trains on the belief states that search actually
+reaches, with the values of the search rooted there as targets. With one
+depth limit in Leduc the search below a leaf is the exact round-2 solve, so
+those targets are the same labels `Lookahead.exact` gives.
+
+`Rebel.record` wraps any leaf and keeps every k-th query (position and both
+ranges, copied); `Rebel.situations` runs depth-limited continual resolving
+from both seats with it; `Value_net.label` solves the queries in parallel.
+The `rebel` command compares five ways to get training data, all with the
+same 128x128x128 net, 20,000 Adam steps and 200-iteration labels:
+
+- oracle: queries from resolving with exact leaves (300 iterations, every
+  10th query). Cheating at scale, since it needs the exact solver.
+- mixed: the 20,000 random situations plus the oracle queries.
+- random: DeepStack's 20,000 random situations.
+- dagger g: start from the random net, resolve with the current net, label
+  its queries, add them to the data and retrain (Ross, Gordon and Bagnell
+  2011). This is the version that only needs the net and a solver for the
+  states below it.
+
+```
+$ dune exec cfr-solver -- rebel -g leduc --generations 3 --csv docs/rebel-leduc.csv --svg docs/rebel-leduc.svg
+```
+
+Errors are mean absolute error per hand in stakes on 2,000 held-out random
+situations and on 114 held-out queries from a different resolving run
+(exact leaves, 100 iterations, every 100th query); exploitability is
+continual resolving from both seats with the net at the leaves:
+
+| data | situations | error, random | error, play | 100 | 300 | 1,000 |
+|---|---:|---:|---:|---:|---:|---:|
+| oracle | 3,418 | 0.239 | 0.0158 | 0.0363 | 0.0225 | 0.0151 |
+| mixed | 23,418 | 0.0541 | 0.0288 | 0.0378 | 0.0304 | 0.0355 |
+| random | 20,000 | 0.0559 | 0.0528 | 0.0608 | 0.0607 | 0.0642 |
+| dagger 1 | 23,416 | 0.0545 | 0.0368 | 0.0391 | 0.0314 | 0.0297 |
+| dagger 2 | 26,833 | 0.0530 | 0.0321 | 0.0404 | 0.0317 | 0.0270 |
+| dagger 3 | 30,250 | 0.0543 | 0.0280 | 0.0391 | 0.0288 | 0.0243 |
+
+![Where the value net is trained](docs/rebel-leduc.svg)
+
+The random net is barely worse on random situations than on play (0.056
+against 0.053), yet its 0.06 floor comes down by 2.6x once the data includes
+what search asks: each DAgger round lowers both the play error and the
+exploitability at 1,000 iterations (0.0297, 0.0270, 0.0243). The oracle net
+is the best of all at 0.015, but it is fragile. It knows nothing outside the
+queries (0.24 on random situations), and with every third query instead of
+every tenth (11,394 situations, play error 0.012) resolving collapsed to
+0.66: in the first iterations of a re-solve the ranges are nowhere near the
+converged ones, the net answers nonsense there, and the trunk follows it.
+The random situations are what keep the mixed and DAgger nets sane at those
+early queries.
+
+One systems bug fell out of this. The first runs of the data loop took 690 s
+to collect queries that the same resolving run produces in 70 s. After
+`Value_net.generate`, the shared `Pool` keeps 15 worker domains parked on a
+condition variable, and in OCaml 5 every minor collection is a
+stop-the-world across all domains: a parked domain answers through its
+backup thread, which on Windows costs about 20 ms per collection (1,456
+minor collections: 1.8 s with no workers, 31.6 s with 15 parked, measured by
+`Gc.quick_stat`). With three parked workers the slowdown is only 1.3x, which
+is why nobody saw it before. `Pool.release` joins the workers and leaves the
+pool usable (the next `run` spawns them again, about 50 ms for 15 domains);
+`Value_net.label` and `Deep_cfr.train` call it when their parallel part is
+done. The earlier timing of the net leaves above (106 s for a 3,000-iteration
+run) was taken in the slowed process; with the release, net leaves at 1,000
+iterations per solve take 1.5 s against 235 s for exact leaves.
+
+Tests: kept warm leaves are bit-identical to one long solve (8 calls of 25
+iterations against `exact` with 200), restarted warm leaves end closer to
+equilibrium than a fresh solve of the same length, mean queries reproduce
+current queries exactly on a linear leaf and differ on solved ones, the
+recorder keeps exactly every k-th call with copied ranges and passes values
+through untouched, recorded situations are round-2 starts, `label` agrees
+with `sample`, and a released pool runs again with fresh workers.
 
 ## Card abstraction
 
