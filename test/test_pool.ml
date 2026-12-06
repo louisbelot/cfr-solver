@@ -1,7 +1,9 @@
 open Cfr_solver
 
+let forever () = Pool.create ~linger:Float.infinity ()
+
 let once_each () =
-  let p = Pool.create () in
+  let p = forever () in
   List.iter
     (fun d ->
       let hits = Array.init d (fun _ -> Atomic.make 0) in
@@ -15,7 +17,7 @@ let once_each () =
   Pool.shutdown p
 
 let same_domains () =
-  let p = Pool.create () in
+  let p = forever () in
   let ids () =
     let seen = Array.make 4 (-1) in
     Pool.run p 4 (fun j -> seen.(j) <- (Domain.self () :> int));
@@ -62,7 +64,7 @@ let rejects () =
       Pool.run p 2 ignore)
 
 let release_keeps_pool () =
-  let p = Pool.create () in
+  let p = forever () in
   let hits = Array.make 4 0 in
   Pool.run p 4 (fun j -> hits.(j) <- hits.(j) + 1);
   Alcotest.(check int) "workers" 3 (Pool.workers p);
@@ -73,6 +75,44 @@ let release_keeps_pool () =
   Alcotest.(check int) "respawned" 3 (Pool.workers p);
   Pool.shutdown p
 
+let rec settle p deadline =
+  if Pool.workers p > 0 && Unix.gettimeofday () < deadline then begin
+    Domain.cpu_relax ();
+    settle p deadline
+  end
+
+let idle_workers_retire () =
+  let p = Pool.create ~linger:0.001 () in
+  let hits = Array.make 4 0 in
+  for _ = 1 to 3 do
+    Pool.run p 4 (fun j -> hits.(j) <- hits.(j) + 1);
+    settle p (Unix.gettimeofday () +. 5.);
+    Alcotest.(check int) "retired" 0 (Pool.workers p)
+  done;
+  Alcotest.(check (array int)) "every index" [| 3; 3; 3; 3 |] hits;
+  Pool.shutdown p
+
+let retiring_under_load () =
+  let p = Pool.create ~linger:0. () and total = Atomic.make 0 in
+  for r = 1 to 300 do
+    Pool.run p
+      (2 + (r mod 4))
+      (fun j -> ignore (Atomic.fetch_and_add total (j + 1)))
+  done;
+  let expected = ref 0 in
+  for r = 1 to 300 do
+    let d = 2 + (r mod 4) in
+    expected := !expected + (d * (d + 1) / 2)
+  done;
+  Alcotest.(check int) "sum" !expected (Atomic.get total);
+  Pool.shutdown p
+
+let rejects_linger () =
+  Alcotest.check_raises "negative" (Invalid_argument "Pool.create: linger")
+    (fun () -> ignore (Pool.create ~linger:(-1.) ()));
+  Alcotest.check_raises "nan" (Invalid_argument "Pool.create: linger")
+    (fun () -> ignore (Pool.create ~linger:Float.nan ()))
+
 let tests =
   [
     Alcotest.test_case "runs every index once" `Quick once_each;
@@ -81,4 +121,7 @@ let tests =
     Alcotest.test_case "failures propagate" `Quick failures;
     Alcotest.test_case "arguments and shutdown" `Quick rejects;
     Alcotest.test_case "release keeps the pool" `Quick release_keeps_pool;
+    Alcotest.test_case "idle workers retire" `Quick idle_workers_retire;
+    Alcotest.test_case "retiring under load" `Quick retiring_under_load;
+    Alcotest.test_case "linger checked" `Quick rejects_linger;
   ]

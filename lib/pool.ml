@@ -1,31 +1,31 @@
 type failure = exn * Printexc.raw_backtrace
+type task = { parties : int; job : int -> unit; closed : bool }
 
 type t = {
   serial : Mutex.t;
   lock : Mutex.t;
-  work : Condition.t;
-  finished : Condition.t;
-  mutable domains : unit Domain.t list;
-  mutable generation : int;
-  mutable parties : int;
-  mutable job : int -> unit;
-  mutable pending : int;
-  mutable failure : failure option;
+  linger : float;
+  task : task Atomic.t;
+  pending : int Atomic.t;
+  failure : failure option Atomic.t;
+  mutable slots : unit Domain.t option array;
+  mutable alive : bool array;
   mutable closed : bool;
 }
 
-let create () =
+let idle = { parties = 0; job = ignore; closed = false }
+
+let create ?(linger = 0.01) () =
+  if not (linger >= 0.) then invalid_arg "Pool.create: linger";
   {
     serial = Mutex.create ();
     lock = Mutex.create ();
-    work = Condition.create ();
-    finished = Condition.create ();
-    domains = [];
-    generation = 0;
-    parties = 1;
-    job = ignore;
-    pending = 0;
-    failure = None;
+    linger;
+    task = Atomic.make idle;
+    pending = Atomic.make 0;
+    failure = Atomic.make None;
+    slots = [||];
+    alive = [||];
     closed = false;
   }
 
@@ -34,56 +34,73 @@ let attempt f j =
   | () -> None
   | exception e -> Some (e, Printexc.get_raw_backtrace ())
 
-let rec park t j seen =
-  Mutex.lock t.lock;
-  while t.generation = seen && not t.closed do
-    Condition.wait t.work t.lock
-  done;
-  let g = t.generation and f = t.job and mine = j < t.parties in
-  let closed = t.closed in
-  Mutex.unlock t.lock;
-  if not closed then begin
-    if mine then begin
-      let failure = attempt f j in
-      Mutex.lock t.lock;
-      if Option.is_none t.failure then t.failure <- failure;
-      t.pending <- t.pending - 1;
-      if t.pending = 0 then Condition.signal t.finished;
-      Mutex.unlock t.lock
-    end;
-    park t j g
+let spin t seen =
+  let deadline = Unix.gettimeofday () +. t.linger in
+  let rec go k =
+    let task = Atomic.get t.task in
+    if task != seen then task
+    else if k land 255 = 0 && Unix.gettimeofday () > deadline then seen
+    else begin
+      Domain.cpu_relax ();
+      go (k + 1)
+    end
+  in
+  go 1
+
+let rec wait t j seen =
+  let task = spin t seen in
+  if task != seen then start t j task
+  else begin
+    Mutex.lock t.lock;
+    let task = Atomic.get t.task in
+    if task == seen then t.alive.(j) <- false;
+    Mutex.unlock t.lock;
+    if task != seen then start t j task
   end
 
-let workers t = List.length t.domains
+and start t j task =
+  if not task.closed then begin
+    if j < task.parties then begin
+      (match attempt task.job j with
+      | Some f -> ignore (Atomic.compare_and_set t.failure None (Some f))
+      | None -> ());
+      Atomic.decr t.pending
+    end;
+    wait t j task
+  end
 
-let grow t n =
-  let have = workers t in
-  if have < n then
-    t.domains <-
-      t.domains
-      @ List.init (n - have) (fun k ->
-          let g = t.generation in
-          Domain.spawn (fun () -> park t (have + k + 1) g))
+let workers t =
+  Mutex.protect t.lock (fun () ->
+      Array.fold_left (fun n a -> if a then n + 1 else n) 0 t.alive)
+
+let grow t d =
+  let have = Array.length t.slots in
+  if have < d then begin
+    t.slots <- Array.append t.slots (Array.make (d - have) None);
+    t.alive <- Array.append t.alive (Array.make (d - have) false)
+  end
 
 let dispatch t d f =
-  grow t (d - 1);
-  Mutex.lock t.lock;
-  t.job <- f;
-  t.parties <- d;
-  t.pending <- d - 1;
-  t.failure <- None;
-  t.generation <- t.generation + 1;
-  Condition.broadcast t.work;
-  Mutex.unlock t.lock;
+  let task = { parties = d; job = f; closed = false } in
+  Atomic.set t.failure None;
+  Atomic.set t.pending (d - 1);
+  Mutex.protect t.lock (fun () ->
+      grow t d;
+      let seen = Atomic.get t.task in
+      for j = 1 to d - 1 do
+        if not t.alive.(j) then begin
+          Option.iter Domain.join t.slots.(j);
+          t.slots.(j) <- None;
+          t.slots.(j) <- Some (Domain.spawn (fun () -> wait t j seen));
+          t.alive.(j) <- true
+        end
+      done;
+      Atomic.set t.task task);
   let mine = attempt f 0 in
-  Mutex.lock t.lock;
-  while t.pending > 0 do
-    Condition.wait t.finished t.lock
+  while Atomic.get t.pending > 0 do
+    Domain.cpu_relax ()
   done;
-  let theirs = t.failure in
-  t.job <- ignore;
-  Mutex.unlock t.lock;
-  match (mine, theirs) with
+  match (mine, Atomic.get t.failure) with
   | Some (e, bt), _ | None, Some (e, bt) -> Printexc.raise_with_backtrace e bt
   | None, None -> ()
 
@@ -95,15 +112,13 @@ let run t d f =
 
 let stop t ~reopen =
   Mutex.protect t.serial (fun () ->
-      Mutex.lock t.lock;
-      t.closed <- true;
-      Condition.broadcast t.work;
-      Mutex.unlock t.lock;
-      List.iter Domain.join t.domains;
-      t.domains <- [];
-      Mutex.lock t.lock;
-      t.closed <- not reopen;
-      Mutex.unlock t.lock)
+      Mutex.protect t.lock (fun () ->
+          Atomic.set t.task { idle with closed = true });
+      Array.iter (Option.iter Domain.join) t.slots;
+      t.slots <- [||];
+      t.alive <- [||];
+      Atomic.set t.task idle;
+      t.closed <- not reopen)
 
 let shutdown t = stop t ~reopen:false
 let release t = stop t ~reopen:true

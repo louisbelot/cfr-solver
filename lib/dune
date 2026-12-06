@@ -1,3 +1,4 @@
 (library
  (name cfr_solver)
- (public_name cfr-solver))
+ (public_name cfr-solver)
+ (libraries unix))
