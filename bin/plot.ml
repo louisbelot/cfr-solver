@@ -3,7 +3,7 @@ type series = { label : string; dashed : bool; points : (int * float) list }
 let width = 760.
 let height = 440.
 let left = 72.
-let right = 140.
+let right = 168.
 let top = 48.
 let bottom = 56.
 
