@@ -233,6 +233,124 @@ let warm_restart_converges () =
   if not (warm >= 0. && warm < fresh) then
     Alcotest.failf "warm %g, fresh %g" warm fresh
 
+let solved_query_is_exact_on_linear_leaves () =
+  let deck = Leduc.standard in
+  let tree = Leduc_tree.build ~limit:true deck Leduc_tree.start in
+  let deal = Leduc_tree.deal deck in
+  let solver position _ _ r0 r1 = linear deck position r0 r1 in
+  let run query =
+    let t =
+      Lookahead.create ~leaf:(linear deck) ~solver ~query tree
+        (Ranges (deal, deal))
+    in
+    Lookahead.run t 50;
+    t
+  in
+  let a = run Current and b = run Solved in
+  Alcotest.(check (float 1e-9))
+    "exploitability"
+    (Lookahead.exploitability a)
+    (Lookahead.exploitability b);
+  Alcotest.(check (array (float 1e-9)))
+    "root" (Lookahead.strategy a 0) (Lookahead.strategy b 0)
+
+let solved_needs_a_solver () =
+  let deck = Leduc.standard in
+  let tree = Leduc_tree.build deck Leduc_tree.start in
+  let deal = Leduc_tree.deal deck in
+  Alcotest.check_raises "no solver"
+    (Invalid_argument "Lookahead.create: solved queries need a solver")
+    (fun () ->
+      ignore (Lookahead.create ~query:Solved tree (Ranges (deal, deal))))
+
+let evaluator_is_linear_and_zero_sum () =
+  let deck = Leduc.standard in
+  let e = Lookahead.solver ~iterations:100 deck position r0 r1 in
+  let ra = [| 0.3; 0.; 0.1 |] and rb = [| 0.05; 0.4; 0.2 |] in
+  let sum = Array.map2 ( +. ) ra rb in
+  let close = Alcotest.(array (float 1e-12)) in
+  let v0 r = fst (e r0 r) and v1 r = snd (e r r1) in
+  Alcotest.check close "v0" (v0 sum) (Array.map2 ( +. ) (v0 ra) (v0 rb));
+  Alcotest.check close "v1" (v1 sum) (Array.map2 ( +. ) (v1 ra) (v1 rb));
+  List.iter
+    (fun (x, y) ->
+      let a, b = e x y in
+      Alcotest.(check (float 1e-12))
+        "zero sum" 0.
+        (Lookahead.dot x a +. Lookahead.dot y b))
+    [ (r0, r1); (ra, rb); (rb, r0) ]
+
+let evaluator_at_its_ranges_is_near_best () =
+  let deck = Leduc.standard in
+  let e0, e1 = Lookahead.solver ~iterations:1000 deck position r0 r1 r0 r1 in
+  let b0, b1 = Lookahead.exact ~iterations:1000 deck position r0 r1 in
+  let gap =
+    Lookahead.dot r0 (Array.map2 ( -. ) b0 e0)
+    +. Lookahead.dot r1 (Array.map2 ( -. ) b1 e1)
+  in
+  if not (gap > -1e-12 && gap < 1e-3) then Alcotest.failf "gap %g" gap
+
+let solved_query_converges () =
+  let deck = Leduc.standard in
+  let tree = Leduc_tree.build ~limit:true deck Leduc_tree.start in
+  let deal = Leduc_tree.deal deck in
+  let t =
+    Lookahead.create
+      ~leaf:(Lookahead.exact ~iterations:200 deck)
+      ~solver:(Lookahead.solver ~iterations:200 deck)
+      ~query:Solved tree
+      (Ranges (deal, deal))
+  in
+  Lookahead.run t 10;
+  let early = Lookahead.exploitability t in
+  Lookahead.run t 190;
+  let late = Lookahead.exploitability t in
+  if not (late < early /. 3. && late < 0.02) then
+    Alcotest.failf "%g after 10, %g after 200" early late
+
+let recycled_schedule () =
+  let solves = ref 0 in
+  let counting _ _ _ =
+    incr solves;
+    let k = !solves in
+    fun _ _ -> ([| float k |], [||])
+  in
+  let f = Lookahead.recycled ~growth:2. counting () in
+  let other = { position with board = Some 0 } in
+  let seen = List.init 100 (fun _ -> (fst (f position r0 r1 r0 r1)).(0)) in
+  Alcotest.(check int) "solves" 7 !solves;
+  Alcotest.(check (list (float 0.)))
+    "fresh at powers of two"
+    [ 1.; 2.; 2.; 3.; 3.; 3.; 3.; 4. ]
+    (List.filteri (fun i _ -> i < 8) seen);
+  ignore (f other r0 r1 r0 r1);
+  Alcotest.(check int) "per position" 8 !solves;
+  Alcotest.check_raises "growth" (Invalid_argument "Lookahead.recycled: growth")
+    (fun () ->
+      let (_ : Lookahead.solver) = Lookahead.recycled ~growth:0.5 counting () in
+      ())
+
+let recycled_growth_one_is_plain () =
+  let deck = Leduc.standard in
+  let tree = Leduc_tree.build ~limit:true deck Leduc_tree.start in
+  let deal = Leduc_tree.deal deck in
+  let run solver =
+    let t =
+      Lookahead.create
+        ~leaf:(Lookahead.exact ~iterations:20 deck)
+        ~solver ~query:Solved tree
+        (Ranges (deal, deal))
+    in
+    Lookahead.run t 10;
+    t
+  in
+  let plain = Lookahead.solver ~iterations:20 deck in
+  let a = run plain and b = run (Lookahead.recycled ~growth:1. plain ()) in
+  Alcotest.(check (float 0.))
+    "exploitability"
+    (Lookahead.exploitability a)
+    (Lookahead.exploitability b)
+
 let tests =
   [
     Alcotest.test_case "same infosets as the history game" `Quick same_infosets;
@@ -254,4 +372,16 @@ let tests =
       warm_keep_is_one_long_solve;
     Alcotest.test_case "restarted warm leaf converges" `Quick
       warm_restart_converges;
+    Alcotest.test_case "solved queries exact on linear leaves" `Quick
+      solved_query_is_exact_on_linear_leaves;
+    Alcotest.test_case "solved queries need a solver" `Quick
+      solved_needs_a_solver;
+    Alcotest.test_case "evaluator linear and zero-sum" `Quick
+      evaluator_is_linear_and_zero_sum;
+    Alcotest.test_case "evaluator near best response" `Quick
+      evaluator_at_its_ranges_is_near_best;
+    Alcotest.test_case "solved queries converge" `Quick solved_query_converges;
+    Alcotest.test_case "recycled schedule" `Quick recycled_schedule;
+    Alcotest.test_case "recycled with growth one" `Quick
+      recycled_growth_one_is_plain;
   ]

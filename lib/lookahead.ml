@@ -9,6 +9,8 @@ type root =
     }
 
 type leaf = position -> float array -> float array -> float array * float array
+type evaluator = float array -> float array -> float array * float array
+type solver = position -> float array -> float array -> evaluator
 
 type snapshot = {
   r0 : float array;
@@ -18,7 +20,7 @@ type snapshot = {
 }
 
 type view = Average | Best of Game.player
-type query = Current | Mean
+type query = Current | Mean | Solved
 
 type mean = {
   s0 : float array;
@@ -34,6 +36,7 @@ type t = {
   n : int;
   mutable root : root;
   leaf : leaf option;
+  solver : solver option;
   query : query;
   means : mean option array array;
   regret : float array array;
@@ -54,7 +57,7 @@ let has_leaves (tree : Leduc_tree.t) =
     (fun found -> function Leaf _ -> true | _ -> found)
     false tree.root
 
-let create ?leaf ?(query = Current) (tree : Leduc_tree.t) root =
+let create ?leaf ?solver ?(query = Current) (tree : Leduc_tree.t) root =
   let n = tree.deck.ranks in
   (match root with
   | Ranges (r0, r1) ->
@@ -65,6 +68,8 @@ let create ?leaf ?(query = Current) (tree : Leduc_tree.t) root =
         invalid_arg "Lookahead.create: gadget size");
   if Option.is_none leaf && has_leaves tree then
     invalid_arg "Lookahead.create: depth-limited tree needs a leaf function";
+  if query = Solved && Option.is_none solver then
+    invalid_arg "Lookahead.create: solved queries need a solver";
   let regret = Array.make tree.size [||] and sum = Array.make tree.size [||] in
   Leduc_tree.fold
     (fun () -> function
@@ -78,6 +83,7 @@ let create ?leaf ?(query = Current) (tree : Leduc_tree.t) root =
     n;
     root;
     leaf;
+    solver;
     query;
     means = Array.init 2 (fun _ -> Array.make tree.size None);
     regret;
@@ -145,7 +151,7 @@ let policy t mode id k =
   | Train _ -> normalize t.regret.(id) t.n k
   | View _ -> normalize t.sum.(id) t.n k
 
-let mean_query t f id position p w r0 r1 =
+let accumulate t id p w r0 r1 =
   let slot = t.means.(match p with Game.P0 -> 0 | P1 -> 1) in
   let m =
     match slot.(id) with
@@ -168,13 +174,21 @@ let mean_query t f id position p w r0 r1 =
     m.s1.(c) <- m.s1.(c) +. (w *. r1.(c))
   done;
   m.w <- before +. w;
-  let a0, a1 = f position (scale (1. /. m.w) m.s0) (scale (1. /. m.w) m.s1) in
+  (m, before, scale (1. /. m.w) m.s0, scale (1. /. m.w) m.s1)
+
+let mean_query t f id position p w r0 r1 =
+  let m, before, a0, a1 = accumulate t id p w r0 r1 in
+  let a0, a1 = f position a0 a1 in
   let a = match p with Game.P0 -> a0 | P1 -> a1 in
   let v =
     Array.init t.n (fun c -> ((m.w *. a.(c)) -. (before *. m.last.(c))) /. w)
   in
   m.last <- a;
   match p with Game.P0 -> (v, a1) | P1 -> (a0, v)
+
+let solved_query t id position p w r0 r1 =
+  let _, _, a0, a1 = accumulate t id p w r0 r1 in
+  (Option.get t.solver) position a0 a1 r0 r1
 
 let rec walk t mode record node r0 r1 =
   let n = t.n in
@@ -191,6 +205,7 @@ let rec walk t mode record node r0 r1 =
         let f = Option.get t.leaf in
         match (mode, t.query) with
         | Train (p, w), Mean -> mean_query t f id position p w r0 r1
+        | Train (p, w), Solved -> solved_query t id position p w r0 r1
         | _ -> f position r0 r1)
     | Chance { boards; _ } ->
         let v0 = Array.make n 0. and v1 = Array.make n 0. in
@@ -380,7 +395,34 @@ let restart t =
   t.weight <- 0.;
   t.iterations <- 0
 
-let warm ?(keep = false) ~iterations deck () =
+let evaluate t r0 r1 = walk t (View Average) None t.tree.root r0 r1
+
+let solver ~iterations deck position r0 r1 =
+  let t = create (Leduc_tree.build deck position) (Ranges (r0, r1)) in
+  run t iterations;
+  evaluate t
+
+let on_policy ~iterations deck position r0 r1 =
+  solver ~iterations deck position r0 r1 r0 r1
+
+let recycled ~growth solver () =
+  if not (growth >= 1.) then invalid_arg "Lookahead.recycled: growth";
+  let cache = Hashtbl.create 16 in
+  fun position r0 r1 ->
+    let calls, next, e =
+      match Hashtbl.find_opt cache position with
+      | Some (calls, next, e) when calls + 1 < next -> (calls + 1, next, e)
+      | Some (calls, _, _) ->
+          let c = calls + 1 in
+          ( c,
+            max (c + 1) (int_of_float (Float.ceil (float c *. growth))),
+            solver position r0 r1 )
+      | None -> (1, 2, solver position r0 r1)
+    in
+    Hashtbl.replace cache position (calls, next, e);
+    e
+
+let cached ~keep ~iterations deck finish =
   let solvers = Hashtbl.create 16 in
   fun position r0 r1 ->
     let t =
@@ -395,4 +437,10 @@ let warm ?(keep = false) ~iterations deck () =
           t
     in
     run t iterations;
-    best t
+    finish t
+
+let warm ?(keep = false) ~iterations deck () =
+  cached ~keep ~iterations deck best
+
+let warm_solver ~iterations deck () =
+  cached ~keep:false ~iterations deck evaluate
