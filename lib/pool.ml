@@ -93,15 +93,20 @@ let run t d f =
       if t.closed then invalid_arg "Pool.run: pool is shut down";
       if d = 1 then f 0 else dispatch t d f)
 
-let shutdown t =
+let stop t ~reopen =
   Mutex.protect t.serial (fun () ->
       Mutex.lock t.lock;
       t.closed <- true;
       Condition.broadcast t.work;
       Mutex.unlock t.lock;
       List.iter Domain.join t.domains;
-      t.domains <- [])
+      t.domains <- [];
+      Mutex.lock t.lock;
+      t.closed <- not reopen;
+      Mutex.unlock t.lock)
 
+let shutdown t = stop t ~reopen:false
+let release t = stop t ~reopen:true
 let shared = Atomic.make None
 
 let rec default () =

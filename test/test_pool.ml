@@ -61,6 +61,18 @@ let rejects () =
     (Invalid_argument "Pool.run: pool is shut down") (fun () ->
       Pool.run p 2 ignore)
 
+let release_keeps_pool () =
+  let p = Pool.create () in
+  let hits = Array.make 4 0 in
+  Pool.run p 4 (fun j -> hits.(j) <- hits.(j) + 1);
+  Alcotest.(check int) "workers" 3 (Pool.workers p);
+  Pool.release p;
+  Alcotest.(check int) "released" 0 (Pool.workers p);
+  Pool.run p 4 (fun j -> hits.(j) <- hits.(j) + 1);
+  Alcotest.(check (array int)) "twice" [| 2; 2; 2; 2 |] hits;
+  Alcotest.(check int) "respawned" 3 (Pool.workers p);
+  Pool.shutdown p
+
 let tests =
   [
     Alcotest.test_case "runs every index once" `Quick once_each;
@@ -68,4 +80,5 @@ let tests =
     Alcotest.test_case "many rounds" `Quick many_rounds;
     Alcotest.test_case "failures propagate" `Quick failures;
     Alcotest.test_case "arguments and shutdown" `Quick rejects;
+    Alcotest.test_case "release keeps the pool" `Quick release_keeps_pool;
   ]
