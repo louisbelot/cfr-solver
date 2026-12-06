@@ -155,6 +155,57 @@ let gadget_follows_when_alternatives_low () =
         Alcotest.failf "hand %d: %g over %g" c resolved.v1.(c) alt)
     snap.v1
 
+let linear deck (position : Leduc_tree.position) r0 r1 =
+  let m = Leduc_tree.wins deck (Option.get position.board)
+  and s = Leduc_tree.stake position in
+  let n = Array.length r0 in
+  let v0 = Array.make n 0. and v1 = Array.make n 0. in
+  for i = 0 to n - 1 do
+    for j = 0 to n - 1 do
+      v0.(i) <- v0.(i) +. (s *. m.(i).(j) *. r1.(j));
+      v1.(j) <- v1.(j) -. (s *. m.(i).(j) *. r0.(i))
+    done
+  done;
+  (v0, v1)
+
+let mean_query_is_exact_on_linear_leaves () =
+  let deck = Leduc.standard in
+  let tree = Leduc_tree.build ~limit:true deck Leduc_tree.start in
+  let deal = Leduc_tree.deal deck in
+  let run query =
+    let t =
+      Lookahead.create ~leaf:(linear deck) ~query tree (Ranges (deal, deal))
+    in
+    Lookahead.run t 50;
+    t
+  in
+  let a = run Current and b = run Mean in
+  Alcotest.(check int) "calls" (Lookahead.leaf_calls a) (Lookahead.leaf_calls b);
+  Alcotest.(check (float 1e-9))
+    "exploitability"
+    (Lookahead.exploitability a)
+    (Lookahead.exploitability b);
+  Alcotest.(check (array (float 1e-9)))
+    "root" (Lookahead.strategy a 0) (Lookahead.strategy b 0)
+
+let mean_query_differs_on_solved_leaves () =
+  let deck = Leduc.standard in
+  let tree = Leduc_tree.build ~limit:true deck Leduc_tree.start in
+  let deal = Leduc_tree.deal deck in
+  let run query =
+    let t =
+      Lookahead.create
+        ~leaf:(Lookahead.exact ~iterations:20 deck)
+        ~query tree
+        (Ranges (deal, deal))
+    in
+    Lookahead.run t 10;
+    Lookahead.strategy t 0
+  in
+  let a = run Current and b = run Mean in
+  if Array.for_all2 (fun x y -> Float.abs (x -. y) < 1e-6) a b then
+    Alcotest.fail "same root strategy"
+
 let tests =
   [
     Alcotest.test_case "same infosets as the history game" `Quick same_infosets;
@@ -168,4 +219,8 @@ let tests =
     Alcotest.test_case "limit needs a leaf" `Quick leaf_needed;
     Alcotest.test_case "safe gadget bound" `Quick
       gadget_follows_when_alternatives_low;
+    Alcotest.test_case "mean queries exact on linear leaves" `Quick
+      mean_query_is_exact_on_linear_leaves;
+    Alcotest.test_case "mean queries change solved leaves" `Quick
+      mean_query_differs_on_solved_leaves;
   ]

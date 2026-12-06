@@ -18,6 +18,15 @@ type snapshot = {
 }
 
 type view = Average | Best of Game.player
+type query = Current | Mean
+
+type mean = {
+  s0 : float array;
+  s1 : float array;
+  mutable w : float;
+  mutable last : float array;
+}
+
 type mode = Train of Game.player * float | View of view
 
 type t = {
@@ -25,6 +34,8 @@ type t = {
   n : int;
   root : root;
   leaf : leaf option;
+  query : query;
+  means : mean option array array;
   regret : float array array;
   sum : float array array;
   gadget_regret : float array;
@@ -43,7 +54,7 @@ let has_leaves (tree : Leduc_tree.t) =
     (fun found -> function Leaf _ -> true | _ -> found)
     false tree.root
 
-let create ?leaf (tree : Leduc_tree.t) root =
+let create ?leaf ?(query = Current) (tree : Leduc_tree.t) root =
   let n = tree.deck.ranks in
   (match root with
   | Ranges (r0, r1) ->
@@ -67,6 +78,8 @@ let create ?leaf (tree : Leduc_tree.t) root =
     n;
     root;
     leaf;
+    query;
+    means = Array.init 2 (fun _ -> Array.make tree.size None);
     regret;
     sum;
     gadget_regret = Array.make (2 * n) 0.;
@@ -132,6 +145,37 @@ let policy t mode id k =
   | Train _ -> normalize t.regret.(id) t.n k
   | View _ -> normalize t.sum.(id) t.n k
 
+let mean_query t f id position p w r0 r1 =
+  let slot = t.means.(match p with Game.P0 -> 0 | P1 -> 1) in
+  let m =
+    match slot.(id) with
+    | Some m -> m
+    | None ->
+        let m =
+          {
+            s0 = Array.make t.n 0.;
+            s1 = Array.make t.n 0.;
+            w = 0.;
+            last = Array.make t.n 0.;
+          }
+        in
+        slot.(id) <- Some m;
+        m
+  in
+  let before = m.w in
+  for c = 0 to t.n - 1 do
+    m.s0.(c) <- m.s0.(c) +. (w *. r0.(c));
+    m.s1.(c) <- m.s1.(c) +. (w *. r1.(c))
+  done;
+  m.w <- before +. w;
+  let a0, a1 = f position (scale (1. /. m.w) m.s0) (scale (1. /. m.w) m.s1) in
+  let a = match p with Game.P0 -> a0 | P1 -> a1 in
+  let v =
+    Array.init t.n (fun c -> ((m.w *. a.(c)) -. (before *. m.last.(c))) /. w)
+  in
+  m.last <- a;
+  match p with Game.P0 -> (v, a1) | P1 -> (a0, v)
+
 let rec walk t mode record node r0 r1 =
   let n = t.n in
   let v0, v1 =
@@ -142,9 +186,12 @@ let rec walk t mode record node r0 r1 =
     | Showdown { board; stake; _ } ->
         let m = t.wins.(board) in
         (times stake m r1, times_t (-.stake) m r0)
-    | Leaf { position; _ } ->
+    | Leaf { id; position; _ } -> (
         t.leaf_calls <- t.leaf_calls + 1;
-        (Option.get t.leaf) position r0 r1
+        let f = Option.get t.leaf in
+        match (mode, t.query) with
+        | Train (p, w), Mean -> mean_query t f id position p w r0 r1
+        | _ -> f position r0 r1)
     | Chance { boards; _ } ->
         let v0 = Array.make n 0. and v1 = Array.make n 0. in
         Array.iter

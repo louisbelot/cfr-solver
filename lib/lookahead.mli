@@ -17,9 +17,10 @@ type snapshot = {
 }
 
 type view = Average | Best of Game.player
+type query = Current | Mean
 type t
 
-val create : ?leaf:leaf -> Leduc_tree.t -> root -> t
+val create : ?leaf:leaf -> ?query:query -> Leduc_tree.t -> root -> t
 val iterate : t -> unit
 val run : t -> int -> unit
 val iterations : t -> int
