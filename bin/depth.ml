@@ -102,6 +102,90 @@ let run (name, deck) leaves values queries budgets inner warm samples steps
            (List.rev !curves)))
     svg
 
+let rebel (name, deck) generations every iterations scores samples steps hidden
+    seed csv svg =
+  let clock = Unix.gettimeofday in
+  let start = clock () in
+  let label = Value_net.label ~iterations:200 deck in
+  let train data = Value_net.train ~hidden ~steps ~seed deck data in
+  let random = Value_net.generate ~seed ~iterations:200 deck samples in
+  let held_random =
+    Value_net.generate ~seed:(seed + 1) ~iterations:200 deck
+      (max 1 (samples / 10))
+  in
+  let exact () = Lookahead.exact ~iterations:200 deck in
+  let held_play =
+    label
+      (Rebel.situations ~every:(10 * every) deck ~iterations:(iterations / 3)
+         exact)
+  in
+  Format.printf
+    "%s: %d random situations, %d held-out random, %d held-out from play  %.0f \
+     s@."
+    name samples (Array.length held_random) (Array.length held_play)
+    (clock () -. start);
+  let rows = ref [] and curves = ref [] in
+  let score tag data net =
+    let er = Value_net.error net held_random
+    and ep = Value_net.error net held_play in
+    Format.printf "  %-10s %6d situations  error random %.4f  play %.4f@." tag
+      (Array.length data) er ep;
+    let points =
+      List.map
+        (fun k ->
+          let t0 = clock () in
+          let r =
+            Deepstack.both
+              ~leaf:(fun () -> Value_net.leaf net)
+              deck ~iterations:k
+          in
+          let e = Deepstack.exploitability deck r.strategy in
+          Format.printf "    resolving %5d  exploitability %s  %.1f s@." k
+            (sci e)
+            (clock () -. t0);
+          rows :=
+            Printf.sprintf "%s,%d,%.5f,%.5f,%d,%.8f" tag (Array.length data) er
+              ep k e
+            :: !rows;
+          (k, e))
+        scores
+    in
+    if List.length !curves < Plot.max_series then
+      curves := { Plot.label = tag; dashed = tag = "random"; points } :: !curves
+  in
+  let oracle = label (Rebel.situations ~every deck ~iterations exact) in
+  score "oracle" oracle (train oracle);
+  let mixed = Array.append random oracle in
+  score "mixed" mixed (train mixed);
+  let net = ref (train random) and data = ref random in
+  score "random" !data !net;
+  for g = 1 to generations do
+    let fresh =
+      label
+        (Rebel.situations ~every deck ~iterations (fun () ->
+             Value_net.leaf !net))
+    in
+    data := Array.append !data fresh;
+    net := train !data;
+    score (Printf.sprintf "dagger %d" g) !data !net
+  done;
+  Option.iter
+    (fun path ->
+      write_file path
+        (String.concat "\n"
+           ("net,situations,error_random,error_play,iterations,exploitability"
+          :: List.rev !rows)
+        ^ "\n"))
+    csv;
+  Option.iter
+    (fun path ->
+      write_file path
+        (Plot.loglog
+           ~title:(Printf.sprintf "%s: where the value net is trained" name)
+           ~xlabel:"CFR+ iterations per solve" ~ylabel:"exploitability"
+           (List.rev !curves)))
+    svg
+
 let enum_of l = Arg.enum (List.map (fun (k, v) -> (k, (k, v))) l)
 
 let cmds =
@@ -180,6 +264,54 @@ let cmds =
             value & opt positive 20000
             & info [ "samples" ] ~docv:"N"
                 ~doc:"Training situations for the net.")
+        $ Arg.(
+            value & opt positive 20000
+            & info [ "steps" ] ~docv:"N" ~doc:"Adam steps.")
+        $ Arg.(
+            value
+            & opt (list positive) [ 128; 128; 128 ]
+            & info [ "hidden" ] ~docv:"LIST" ~doc:"Hidden layer widths.")
+        $ Arg.(value & opt int 1 & info [ "seed" ] ~docv:"N" ~doc:"Seed.")
+        $ Arg.(
+            value
+            & opt (some string) None
+            & info [ "csv" ] ~docv:"FILE" ~doc:"Write the points as CSV.")
+        $ Arg.(
+            value
+            & opt (some string) None
+            & info [ "svg" ] ~docv:"FILE" ~doc:"Write a log-log chart."));
+    Cmd.v
+      (Cmd.info "rebel"
+         ~doc:
+           "Value nets trained where search asks (ReBeL, Brown et al. 2020): \
+            collect the leaf queries of depth-limited resolving with the \
+            current net, label them with exact round-2 solves, add them to the \
+            data and retrain (DAgger). Compared with DeepStack's random \
+            situations and with queries from exact-leaf resolving.")
+      Term.(
+        const rebel
+        $ Arg.(
+            value
+            & opt (enum_of decks) ("leduc", Leduc.standard)
+            & info [ "g"; "game" ] ~docv:"GAME" ~doc:"leduc or leduc5.")
+        $ Arg.(
+            value & opt int 3
+            & info [ "generations" ] ~docv:"N" ~doc:"Retraining rounds.")
+        $ Arg.(
+            value & opt positive 10
+            & info [ "every" ] ~docv:"N" ~doc:"Keep every N-th leaf query.")
+        $ Arg.(
+            value & opt positive 300
+            & info [ "iterations" ] ~docv:"N"
+                ~doc:"CFR+ iterations per solve while collecting.")
+        $ Arg.(
+            value
+            & opt (list positive) [ 100; 300; 1000 ]
+            & info [ "score" ] ~docv:"LIST"
+                ~doc:"Iterations per solve for the exploitability check.")
+        $ Arg.(
+            value & opt positive 20000
+            & info [ "samples" ] ~docv:"N" ~doc:"Random situations.")
         $ Arg.(
             value & opt positive 20000
             & info [ "steps" ] ~docv:"N" ~doc:"Adam steps.")
