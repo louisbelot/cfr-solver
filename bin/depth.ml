@@ -5,16 +5,17 @@ open Report
 let decks =
   [ ("leduc", Leduc.standard); ("leduc5", { Leduc.ranks = 5; suits = 2 }) ]
 
-type leaves = Full | Exact | Warm | Net
+type leaves = Full | Exact | Policy | Warm | Net
 
 let leaves_name = function
   | Full -> "full"
   | Exact -> "exact"
+  | Policy -> "policy"
   | Warm -> "warm"
   | Net -> "net"
 
-let run (name, deck) leaves values queries budgets inner warm samples steps
-    hidden seed csv svg =
+let run (name, deck) leaves values queries budgets inner warm recycle samples
+    steps hidden seed csv svg =
   let variants =
     List.concat_map
       (fun l ->
@@ -22,7 +23,10 @@ let run (name, deck) leaves values queries budgets inner warm samples steps
           (fun v ->
             List.filter_map
               (fun q ->
-                if l = Full && q = Lookahead.Mean then None else Some (l, v, q))
+                match (l, q) with
+                | Full, (Lookahead.Mean | Solved) | (Policy | Net), Solved ->
+                    None
+                | _ -> Some (l, v, q))
               queries)
           values)
       leaves
@@ -54,22 +58,44 @@ let run (name, deck) leaves values queries budgets inner warm samples steps
     (fun (l, v, query) ->
       let label =
         leaves_name l ^ "/" ^ Deepstack.values_name v
-        ^ if query = Lookahead.Mean then "/avg" else ""
+        ^
+        match query with
+        | Lookahead.Current -> ""
+        | Mean -> "/avg"
+        | Solved when recycle > 1. -> Printf.sprintf "/solved/x%g" recycle
+        | Solved -> "/solved"
       in
       let leaf =
         match l with
         | Full -> None
         | Exact -> Some (fun () -> Lookahead.exact ~iterations:inner deck)
+        | Policy -> Some (fun () -> Lookahead.on_policy ~iterations:inner deck)
         | Warm -> Some (Lookahead.warm ~iterations:warm deck)
         | Net ->
             let net = Lazy.force net in
             Some (fun () -> Value_net.leaf net)
       in
+      let solver =
+        match l with
+        | Exact ->
+            Some
+              (Lookahead.recycled ~growth:recycle
+                 (Lookahead.solver ~iterations:inner deck))
+        | Warm ->
+            Some
+              (fun () ->
+                Lookahead.recycled ~growth:recycle
+                  (Lookahead.warm_solver ~iterations:warm deck ())
+                  ())
+        | Full | Policy | Net -> None
+      in
       let points =
         List.map
           (fun k ->
             let start = Unix.gettimeofday () in
-            let r = Deepstack.both ~values:v ?leaf ~query deck ~iterations:k in
+            let r =
+              Deepstack.both ~values:v ?leaf ?solver ~query deck ~iterations:k
+            in
             let e = Deepstack.exploitability deck r.strategy in
             let secs = Unix.gettimeofday () -. start in
             Format.printf
@@ -211,6 +237,7 @@ let cmds =
                       [
                         ("full", Full);
                         ("exact", Exact);
+                        ("policy", Policy);
                         ("warm", Warm);
                         ("net", Net);
                       ]))
@@ -218,9 +245,10 @@ let cmds =
             & info [ "leaves" ] ~docv:"LIST"
                 ~doc:
                   "full (no depth limit), exact (solve the round-2 subgame at \
-                   every leaf), warm (one solver per leaf kept across calls, \
-                   its average restarted each call) or net (trained value \
-                   network).")
+                   every leaf, best-response values), policy (the same solve, \
+                   values of the solution itself), warm (one solver per leaf \
+                   kept across calls, its average restarted each call) or net \
+                   (trained value network).")
         $ Arg.(
             value
             & opt
@@ -240,13 +268,22 @@ let cmds =
         $ Arg.(
             value
             & opt
-                (list (enum [ ("current", Lookahead.Current); ("mean", Mean) ]))
+                (list
+                   (enum
+                      [
+                        ("current", Lookahead.Current);
+                        ("mean", Mean);
+                        ("solved", Solved);
+                      ]))
                 [ Lookahead.Current ]
             & info [ "query" ] ~docv:"LIST"
                 ~doc:
                   "Ranges the leaves are asked about: current (CFR-D) or mean \
                    (CFR-AVG, Brown et al. 2020: the average reach, with the \
-                   answer differenced back to the current iterate).")
+                   answer differenced back to the current iterate) or solved \
+                   (CFR-AVG as their Theorem 5 states it: solve at the average \
+                   reach, evaluate that solution at the current reach; exact \
+                   and warm leaves only).")
         $ Arg.(
             value
             & opt (list positive) [ 30; 100; 300; 1000 ]
@@ -260,6 +297,14 @@ let cmds =
             value & opt positive 10
             & info [ "warm" ] ~docv:"N"
                 ~doc:"CFR+ iterations per call of a warm leaf.")
+        $ Arg.(
+            value & opt float 1.
+            & info [ "recycle" ] ~docv:"G"
+                ~doc:
+                  "With solved queries, re-solve a leaf only when its call \
+                   count reaches the next term of a geometric schedule with \
+                   ratio $(docv), and reuse the last solution in between. 1 \
+                   re-solves on every call.")
         $ Arg.(
             value & opt positive 20000
             & info [ "samples" ] ~docv:"N"
