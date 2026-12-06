@@ -62,7 +62,6 @@ let label ?(domains = Domain.recommended_domain_count ()) ~iterations deck
         out.(!i) <- Some (solve ~iterations deck situations.(!i));
         i := !i + k
       done);
-  Pool.release (Pool.default ());
   Array.map Option.get out
 
 let generate ?domains ~seed ~iterations deck count =
