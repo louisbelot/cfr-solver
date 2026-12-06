@@ -5,14 +5,27 @@ open Report
 let decks =
   [ ("leduc", Leduc.standard); ("leduc5", { Leduc.ranks = 5; suits = 2 }) ]
 
-type leaves = Full | Exact | Net
+type leaves = Full | Exact | Warm | Net
 
-let leaves_name = function Full -> "full" | Exact -> "exact" | Net -> "net"
+let leaves_name = function
+  | Full -> "full"
+  | Exact -> "exact"
+  | Warm -> "warm"
+  | Net -> "net"
 
-let run (name, deck) leaves values budgets inner samples steps hidden seed csv
-    svg =
+let run (name, deck) leaves values queries budgets inner warm samples steps
+    hidden seed csv svg =
   let variants =
-    List.concat_map (fun l -> List.map (fun v -> (l, v)) values) leaves
+    List.concat_map
+      (fun l ->
+        List.concat_map
+          (fun v ->
+            List.filter_map
+              (fun q ->
+                if l = Full && q = Lookahead.Mean then None else Some (l, v, q))
+              queries)
+          values)
+      leaves
   in
   if Option.is_some svg && List.length variants > Plot.max_series then
     invalid_arg
@@ -38,12 +51,16 @@ let run (name, deck) leaves values budgets inner samples steps hidden seed csv
   in
   let rows = ref [] and curves = ref [] in
   List.iter
-    (fun (l, v) ->
-      let label = leaves_name l ^ "/" ^ Deepstack.values_name v in
+    (fun (l, v, query) ->
+      let label =
+        leaves_name l ^ "/" ^ Deepstack.values_name v
+        ^ if query = Lookahead.Mean then "/avg" else ""
+      in
       let leaf =
         match l with
         | Full -> None
         | Exact -> Some (fun () -> Lookahead.exact ~iterations:inner deck)
+        | Warm -> Some (Lookahead.warm ~iterations:warm deck)
         | Net ->
             let net = Lazy.force net in
             Some (fun () -> Value_net.leaf net)
@@ -52,7 +69,7 @@ let run (name, deck) leaves values budgets inner samples steps hidden seed csv
         List.map
           (fun k ->
             let start = Unix.gettimeofday () in
-            let r = Deepstack.both ~values:v ?leaf deck ~iterations:k in
+            let r = Deepstack.both ~values:v ?leaf ~query deck ~iterations:k in
             let e = Deepstack.exploitability deck r.strategy in
             let secs = Unix.gettimeofday () -. start in
             Format.printf
@@ -105,12 +122,21 @@ let cmds =
         $ Arg.(
             value
             & opt
-                (list (enum [ ("full", Full); ("exact", Exact); ("net", Net) ]))
+                (list
+                   (enum
+                      [
+                        ("full", Full);
+                        ("exact", Exact);
+                        ("warm", Warm);
+                        ("net", Net);
+                      ]))
                 [ Full; Exact; Net ]
             & info [ "leaves" ] ~docv:"LIST"
                 ~doc:
                   "full (no depth limit), exact (solve the round-2 subgame at \
-                   every leaf) or net (trained value network).")
+                   every leaf), warm (one solver per leaf kept across calls, \
+                   its average restarted each call) or net (trained value \
+                   network).")
         $ Arg.(
             value
             & opt
@@ -129,6 +155,16 @@ let cmds =
                    DeepStack), best (best response to the average) or average.")
         $ Arg.(
             value
+            & opt
+                (list (enum [ ("current", Lookahead.Current); ("mean", Mean) ]))
+                [ Lookahead.Current ]
+            & info [ "query" ] ~docv:"LIST"
+                ~doc:
+                  "Ranges the leaves are asked about: current (CFR-D) or mean \
+                   (CFR-AVG, Brown et al. 2020: the average reach, with the \
+                   answer differenced back to the current iterate).")
+        $ Arg.(
+            value
             & opt (list positive) [ 30; 100; 300; 1000 ]
             & info [ "iterations" ] ~docv:"LIST"
                 ~doc:"CFR+ iterations per solve.")
@@ -136,6 +172,10 @@ let cmds =
             value & opt positive 200
             & info [ "inner" ] ~docv:"N"
                 ~doc:"CFR+ iterations of an exact leaf solve.")
+        $ Arg.(
+            value & opt positive 10
+            & info [ "warm" ] ~docv:"N"
+                ~doc:"CFR+ iterations per call of a warm leaf.")
         $ Arg.(
             value & opt positive 20000
             & info [ "samples" ] ~docv:"N"
