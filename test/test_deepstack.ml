@@ -63,7 +63,7 @@ let iterates_beat_average () =
   if not (avg > 3. *. it) then Alcotest.failf "average %g, iterates %g" avg it
 
 let depth_limited_improves () =
-  let leaf = Lookahead.exact ~iterations:30 deck in
+  let leaf () = Lookahead.exact ~iterations:30 deck in
   let run k = Deepstack.both ~leaf deck ~iterations:k in
   let a = run 30 and b = run 100 in
   Alcotest.(check int) "infosets" infosets (Strategy.cardinal b.strategy);
