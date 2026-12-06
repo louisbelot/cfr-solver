@@ -79,6 +79,42 @@ let label_matches_sample () =
   Alcotest.(check (array (float 0.))) "v0" a.v0 b.v0;
   Alcotest.(check (array (float 0.))) "v1" a.v1 b.v1
 
+let record_every_third () =
+  let calls = ref 0 in
+  let make () _ r0 r1 =
+    incr calls;
+    (Array.map (fun x -> 2. *. x) r1, Array.map (fun x -> -.x) r0)
+  in
+  let wrap, seen = Rebel.record ~every:3 make in
+  let leaf = wrap () in
+  let r0 = [| 0.1; 0.2; 0.3 |] in
+  for i = 1 to 10 do
+    let r1 =
+      if i = 6 then [| 0.; 0.; 0. |] else [| 0.3; 0.; float_of_int i |]
+    in
+    let v0, _ = leaf position r0 r1 in
+    Alcotest.(check (float 0.)) "passes through" (2. *. r1.(2)) v0.(2)
+  done;
+  r0.(0) <- 9.;
+  let s = seen () in
+  Alcotest.(check int) "underlying calls" 10 !calls;
+  Alcotest.(check (list (float 0.)))
+    "kept 3 and 9" [ 3.; 9. ]
+    (Array.to_list (Array.map (fun (x : Value_net.situation) -> x.q1.(2)) s));
+  Alcotest.(check (float 0.)) "copied" 0.1 s.(0).q0.(0)
+
+let resolving_situations () =
+  let leaf () = Lookahead.exact ~iterations:10 deck in
+  let s = Rebel.situations ~every:50 deck ~iterations:20 leaf in
+  if Array.length s < 20 then Alcotest.failf "%d situations" (Array.length s);
+  Array.iter
+    (fun (x : Value_net.situation) ->
+      Alcotest.(check bool) "round 2" true (Option.is_some x.at.board);
+      Alcotest.(check (list string))
+        "no bets yet" []
+        (List.map Leduc_tree.action_name x.at.bets))
+    s
+
 let tests =
   [
     Alcotest.test_case "random ranges" `Quick ranges_sum_to_one;
@@ -93,4 +129,6 @@ let tests =
     Alcotest.test_case "depth-limited resolving improves" `Quick
       depth_limited_improves;
     Alcotest.test_case "label matches sample" `Quick label_matches_sample;
+    Alcotest.test_case "record keeps every third call" `Quick record_every_third;
+    Alcotest.test_case "situations from resolving" `Quick resolving_situations;
   ]
