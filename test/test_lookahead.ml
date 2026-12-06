@@ -206,6 +206,33 @@ let mean_query_differs_on_solved_leaves () =
   if Array.for_all2 (fun x y -> Float.abs (x -. y) < 1e-6) a b then
     Alcotest.fail "same root strategy"
 
+let position = { Leduc_tree.first = [ Raise; Call ]; board = Some 2; bets = [] }
+let r0 = [| 0.1; 0.3; 0.25 |]
+let r1 = [| 0.2; 0.05; 0.3 |]
+
+let warm_keep_is_one_long_solve () =
+  let deck = Leduc.standard in
+  let leaf = Lookahead.warm ~keep:true ~iterations:25 deck () in
+  for _ = 1 to 7 do
+    ignore (leaf position r0 r1)
+  done;
+  let v0, v1 = leaf position r0 r1 in
+  let e0, e1 = Lookahead.exact ~iterations:200 deck position r0 r1 in
+  Alcotest.(check (array (float 0.))) "v0" e0 v0;
+  Alcotest.(check (array (float 0.))) "v1" e1 v1
+
+let warm_restart_converges () =
+  let deck = Leduc.standard in
+  let gap (v0, v1) = Lookahead.dot r0 v0 +. Lookahead.dot r1 v1 in
+  let leaf = Lookahead.warm ~iterations:20 deck () in
+  for _ = 1 to 50 do
+    ignore (leaf position r0 r1)
+  done;
+  let warm = gap (leaf position r0 r1)
+  and fresh = gap (Lookahead.exact ~iterations:20 deck position r0 r1) in
+  if not (warm >= 0. && warm < fresh) then
+    Alcotest.failf "warm %g, fresh %g" warm fresh
+
 let tests =
   [
     Alcotest.test_case "same infosets as the history game" `Quick same_infosets;
@@ -223,4 +250,8 @@ let tests =
       mean_query_is_exact_on_linear_leaves;
     Alcotest.test_case "mean queries change solved leaves" `Quick
       mean_query_differs_on_solved_leaves;
+    Alcotest.test_case "kept warm leaf is one long solve" `Quick
+      warm_keep_is_one_long_solve;
+    Alcotest.test_case "restarted warm leaf converges" `Quick
+      warm_restart_converges;
   ]

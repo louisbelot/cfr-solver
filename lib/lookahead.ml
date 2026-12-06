@@ -32,7 +32,7 @@ type mode = Train of Game.player * float | View of view
 type t = {
   tree : Leduc_tree.t;
   n : int;
-  root : root;
+  mutable root : root;
   leaf : leaf option;
   query : query;
   means : mean option array array;
@@ -366,7 +366,33 @@ let to_strategy t =
       | _ -> sigma)
     Strategy.empty t.tree.root
 
+let best t = ((values t (Best P0)).(0).v0, (values t (Best P1)).(0).v1)
+
 let exact ~iterations deck position r0 r1 =
   let t = create (Leduc_tree.build deck position) (Ranges (r0, r1)) in
   run t iterations;
-  ((values t (Best P0)).(0).v0, (values t (Best P1)).(0).v1)
+  best t
+
+let restart t =
+  Array.iter (fun a -> Array.fill a 0 (Array.length a) 0.) t.sum;
+  Array.fill t.gadget_sum 0 (2 * t.n) 0.;
+  Array.iter (Array.iter (fun a -> Array.fill a 0 t.n 0.)) t.cfv;
+  t.weight <- 0.;
+  t.iterations <- 0
+
+let warm ?(keep = false) ~iterations deck () =
+  let solvers = Hashtbl.create 16 in
+  fun position r0 r1 ->
+    let t =
+      match Hashtbl.find_opt solvers position with
+      | Some t ->
+          t.root <- Ranges (r0, r1);
+          if not keep then restart t;
+          t
+      | None ->
+          let t = create (Leduc_tree.build deck position) (Ranges (r0, r1)) in
+          Hashtbl.add solvers position t;
+          t
+    in
+    run t iterations;
+    best t
