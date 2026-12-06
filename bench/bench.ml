@@ -219,6 +219,47 @@ let mlp () =
       (2048, [ 64; 256; 256; 256; 8 ], 20);
     ]
 
+let churn n =
+  let acc = ref 0 in
+  for i = 1 to n do
+    acc := !acc + List.length (List.init 16 (fun k -> k + i))
+  done;
+  !acc
+
+let pool ?(d = Domain.recommended_domain_count ()) linger =
+  let sequential label =
+    let minors = (Gc.quick_stat ()).minor_collections in
+    let elapsed, _ = time (fun () -> ignore (churn 2_000_000)) in
+    Printf.printf "%-6s %-22s %8.1f ms %6d minor gcs\n" "pool" label
+      (1000. *. elapsed)
+      ((Gc.quick_stat ()).minor_collections - minors)
+  in
+  sequential "fresh";
+  let p = Pool.create ?linger () in
+  Pool.run p d ignore;
+  sequential (Printf.sprintf "after run, %d domains" d);
+  Pool.release p;
+  sequential "after release";
+  let rounds = 2000 in
+  let elapsed, _ =
+    time (fun () ->
+        for _ = 1 to rounds do
+          Pool.run p d (fun j -> ignore (churn (10 + j)))
+        done)
+  in
+  Printf.printf "%-6s %-22s %8.1f us/run\n" "pool" "back-to-back runs"
+    (1e6 *. elapsed /. float_of_int rounds);
+  let elapsed, _ =
+    time (fun () ->
+        for _ = 1 to 5 do
+          Pool.run p d (fun _ -> ignore (churn 200_000));
+          ignore (churn 400_000)
+        done)
+  in
+  Printf.printf "%-6s %-22s %8.1f ms\n" "pool" "5 x (parallel, serial)"
+    (1000. *. elapsed);
+  Pool.shutdown p
+
 let all () =
   mlp ();
   optimal "sheriff" (Sheriff.game Sheriff.baseline) 2000;
@@ -264,4 +305,10 @@ let all () =
     [ 1; 40; 400 ]
 
 let () =
-  if Array.length Sys.argv > 1 && Sys.argv.(1) = "mlp" then mlp () else all ()
+  match Sys.argv with
+  | [| _; "mlp" |] -> mlp ()
+  | [| _; "pool" |] -> pool None
+  | [| _; "pool"; s |] -> pool (Some (float_of_string s))
+  | [| _; "pool"; s; d |] ->
+      pool ~d:(int_of_string d) (Some (float_of_string s))
+  | _ -> all ()
