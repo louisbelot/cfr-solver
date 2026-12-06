@@ -4380,3 +4380,92 @@ that subgame strategy at the current ranges), which needs a leaf that returns
 an evaluator; ReBeL with bootstrapped targets on five-rank Leduc with a
 second depth limit inside round 2; pool workers that don't cost a timer tick
 per minor GC while parked.
+
+## 2026-12-06: CFR-AVG with solved leaves, and a pool that retires its workers
+
+Two follow-ups from last night: CFR-AVG the way ReBeL's Theorem 5 states it
+(Brown et al. 2020, appendix I), and pool workers that stop costing a timer
+tick per minor collection.
+
+Built:
+
+- `Lookahead.evaluator` and `Lookahead.solver` types: a leaf that returns
+  a function instead of values. `Lookahead.solver` solves the round-2 subgame at the given ranges
+  and returns `evaluate t`, one `View Average` walk of the solved subgame at
+  whatever ranges it is called with.
+- `~query:Solved` with `?solver`: per leaf and player the lookahead keeps
+  the same weighted reach sums as `Mean` (now shared through `accumulate`),
+  solves at the average and evaluates at the current reach. Only training
+  walks use it; view walks still use the plain leaf at the average profile.
+- `Lookahead.warm_solver`, `Lookahead.on_policy` (control: values of the
+  solution at the ranges it was solved at) and `Lookahead.recycled ~growth`
+  (re-solve on a geometric schedule of call counts, reuse in between).
+  `warm` and `warm_solver` share one `cached` helper.
+- `Deepstack.play`/`both ?solver` (a factory, like `?leaf`), and the CLI:
+  `deepstack --query solved`, `--leaves policy`, `--recycle G`.
+- `Pool` rewritten around atomics: one `task` record (job, parties, closed)
+  published through one atomic, an atomic pending count the caller spins
+  on, and an atomic first failure. Workers spin for `linger` (default 10 ms)
+  after a job and then retire: under the lock they check the task once
+  more, mark the slot dead and return. `run` joins and respawns dead slots
+  under the same lock before publishing, so no job can be missed. `release`
+  and `shutdown` keep their meaning. The `release` calls in `Deep_cfr.train`
+  and `Value_net.label` are gone. The library now links `unix` for the
+  linger clock.
+- `bench pool [linger] [domains]`.
+- The plot's right margin went from 140 to 168 px so
+  `exact/iterates/solved` fits.
+
+Results:
+
+1. Solved CFR-AVG beats CFR-D everywhere. Leduc, exact 200-iteration leaves,
+   at 30/100/300/1,000 trunk iterations: CFR-D 0.112/0.0310/0.0126/0.00672,
+   differenced 0.0868/0.0629/0.0364/0.0204, solved
+   0.0807/0.0180/0.00583/0.00185. Five ranks: CFR-D 0.000918 at 1,000,
+   solved 0.000627. Warm leaves too (0.0222 vs 0.0303 on Leduc, 0.00494 vs
+   0.00908 on five ranks). ReBeL's figure 6 has the opposite ordering on
+   turn endgame hold'em; their CFR-D leaves are equilibrium values, these
+   are best responses, which may be the difference. CFR-D numbers match the
+   2026-12-05 CSVs to the last digit, so the runs are deterministic.
+2. The on-policy control is terrible (0.0956 on Leduc, 0.103 on five ranks
+   at 1,000, flat after 100). So the gain is where the leaf is solved. My
+   guess, not tested yet: CFR+ zeroes regrets, so the current iterate brings
+   zero weight of some hands to a leaf, the solve plays those hands
+   arbitrarily, and their values carry no information; the average reach
+   has no such holes.
+3. Recycling fails. Ratio 1.1 (about 68 of 2,000 solves): Leduc 0.044 to
+   0.057 from 100 to 3,000 iterations, five ranks about 0.010. Ratio 1.02
+   (about 250 solves): 0.018 and 0.0031 at 300, then worse at 1,000. Subgame
+   equilibria are not continuous in the ranges, so a few-iterations-old
+   solution can be far off.
+4. Pool, old vs new, paired, machine at about 98% CPU from other sessions:
+   serial loop of 397 minor GCs after a 16-domain run 6,741 ms old vs 194 ms
+   new (fresh process 85 to 200 ms); at 4 and 8 domains the old pool was
+   already fine (90 and 105 ms). Back-to-back dispatch: 21.1 vs 1.5 us at 4,
+   45.9 vs 25.8 us at 8, but 185 vs 2,349 us at 16: spinners lose when the
+   machine is oversubscribed. Deep CFR on Leduc (3 iterations, 1,000
+   traversals, 500 steps) is the same with old+release and new: 3.9/4.4 vs
+   4.2/4.4 s at 4 domains, 3.7/3.8 vs 4.2/3.9 s at 8.
+5. A first version with permanent spinners (linger infinity) never finished
+   the 16-domain serial loop: 15 spinning domains on 16 busy cores make each
+   stop-the-world wait for descheduled spinners. One early run of the 10 ms
+   version also stalled for over 10 minutes at the same step; 25 later runs
+   at 16 domains (3 of them concurrent) did not, and I could not
+   reproduce it. Worth watching; if it shows up again, the next suspect is
+   domain termination racing a busy stop-the-world loop.
+
+Checks: full suite 667 tests pass (311 s, with experiments running beside
+it), `dune build @fmt` clean. New tests: solved queries match CFR-D on a
+linear leaf, need a solver, converge on Leduc; the evaluator is linear,
+zero-sum and within 1e-3 of best response at its own ranges; the recycle
+schedule solves at calls 1, 2, 4, 8, ... per position and ratio 1 is
+identical to plain solving; idle workers retire and respawn, 300 zero-linger
+runs with changing party counts run each index once, bad lingers are
+refused. Pool tests that count workers or check placement use an infinite
+linger so retirement can't race them.
+
+Next: Theorem 5 leaves with a value net (the net can't evaluate at other
+ranges, so it needs a second input or a cheap evaluator); test the
+zero-reach guess for the on-policy control by flooring the current reach;
+a 16-domain Deep CFR timing on an idle machine; ReBeL with bootstrapped
+targets inside round 2.
