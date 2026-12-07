@@ -130,3 +130,15 @@ let rec default () =
   | None ->
       ignore (Atomic.compare_and_set shared None (Some (create ())));
       default ()
+
+let map ?(domains = Domain.recommended_domain_count ()) f xs =
+  let count = Array.length xs in
+  let out = Array.make count None in
+  let k = max 1 (min domains count) in
+  run (default ()) k (fun j ->
+      let i = ref j in
+      while !i < count do
+        out.(!i) <- Some (f xs.(!i));
+        i := !i + k
+      done);
+  Array.map Option.get out

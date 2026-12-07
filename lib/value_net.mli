@@ -34,6 +34,11 @@ val generate :
   int ->
   example array
 
+val dim : Leduc.deck -> int
+
+val features :
+  Leduc.deck -> Leduc_tree.position -> float array -> float array -> float array
+
 val train :
   ?hidden:int list ->
   ?steps:int ->

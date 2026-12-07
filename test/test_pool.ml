@@ -113,6 +113,17 @@ let rejects_linger () =
   Alcotest.check_raises "nan" (Invalid_argument "Pool.create: linger")
     (fun () -> ignore (Pool.create ~linger:Float.nan ()))
 
+let map_keeps_order () =
+  let xs = Array.init 37 Fun.id in
+  List.iter
+    (fun domains ->
+      Alcotest.(check (array int))
+        (Printf.sprintf "%d domains" domains)
+        (Array.map (fun x -> x * x) xs)
+        (Pool.map ~domains (fun x -> x * x) xs))
+    [ 1; 3; 8; 64 ];
+  Alcotest.(check (array int)) "empty" [||] (Pool.map ~domains:4 succ [||])
+
 let tests =
   [
     Alcotest.test_case "runs every index once" `Quick once_each;
@@ -124,4 +135,5 @@ let tests =
     Alcotest.test_case "idle workers retire" `Quick idle_workers_retire;
     Alcotest.test_case "retiring under load" `Quick retiring_under_load;
     Alcotest.test_case "linger checked" `Quick rejects_linger;
+    Alcotest.test_case "map keeps order" `Quick map_keeps_order;
   ]
