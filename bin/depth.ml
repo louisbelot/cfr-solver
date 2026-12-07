@@ -14,8 +14,8 @@ let leaves_name = function
   | Warm -> "warm"
   | Net -> "net"
 
-let run (name, deck) leaves values queries budgets inner warm recycle samples
-    steps hidden dagger seed csv svg =
+let run (name, deck) leaves values queries budgets inner warm recycle floor
+    samples steps hidden dagger seed csv svg =
   let variants =
     List.concat_map
       (fun l ->
@@ -89,7 +89,9 @@ let run (name, deck) leaves values queries budgets inner warm recycle samples
   List.iter
     (fun (l, v, query) ->
       let label =
-        leaves_name l ^ "/" ^ Deepstack.values_name v
+        leaves_name l
+        ^ (if l = Policy && floor > 0. then Printf.sprintf "/f%g" floor else "")
+        ^ "/" ^ Deepstack.values_name v
         ^
         match query with
         | Lookahead.Current -> ""
@@ -103,7 +105,8 @@ let run (name, deck) leaves values queries budgets inner warm recycle samples
         match l with
         | Full -> None
         | Exact -> Some (fun () -> Lookahead.exact ~iterations:inner deck)
-        | Policy -> Some (fun () -> Lookahead.on_policy ~iterations:inner deck)
+        | Policy ->
+            Some (fun () -> Lookahead.on_policy ~floor ~iterations:inner deck)
         | Warm -> Some (Lookahead.warm ~iterations:warm deck)
         | Net when query = Solved ->
             let net = Lazy.force solution in
@@ -346,6 +349,13 @@ let cmds =
                    count reaches the next term of a geometric schedule with \
                    ratio $(docv), and reuse the last solution in between. 1 \
                    re-solves on every call.")
+        $ Arg.(
+            value & opt float 0.
+            & info [ "floor" ] ~docv:"F"
+                ~doc:
+                  "Policy leaves solve at each range plus $(docv) times its \
+                   mean entry, so hands the current iterate never plays still \
+                   get a reach.")
         $ Arg.(
             value & opt positive 20000
             & info [ "samples" ] ~docv:"N"
