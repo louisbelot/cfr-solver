@@ -15,7 +15,7 @@ let leaves_name = function
   | Net -> "net"
 
 let run (name, deck) leaves values queries budgets inner warm recycle samples
-    steps hidden seed csv svg =
+    steps hidden dagger seed csv svg =
   let variants =
     List.concat_map
       (fun l ->
@@ -24,8 +24,7 @@ let run (name, deck) leaves values queries budgets inner warm recycle samples
             List.filter_map
               (fun q ->
                 match (l, q) with
-                | Full, (Lookahead.Mean | Solved) | (Policy | Net), Solved ->
-                    None
+                | Full, (Lookahead.Mean | Solved) | Policy, Solved -> None
                 | _ -> Some (l, v, q))
               queries)
           values)
@@ -53,6 +52,39 @@ let run (name, deck) leaves values queries budgets inner warm recycle samples
          (Unix.gettimeofday () -. start);
        net)
   in
+  let solution =
+    lazy
+      (let start = Unix.gettimeofday () in
+       let train data = Solution_net.train ~hidden ~steps ~seed deck data in
+       let random = Solution_net.generate ~seed ~iterations:inner deck samples
+       and held =
+         Solution_net.generate ~seed:(seed + 1) ~iterations:inner deck
+           (max 1 (samples / 10))
+       in
+       let report round data net =
+         Format.printf
+           "  solution net round %d: %d situations, error train %.4f held-out \
+            %.4f (stakes)  %.1f s@."
+           round (Array.length data)
+           (Solution_net.error net data)
+           (Solution_net.error net held)
+           (Unix.gettimeofday () -. start)
+       in
+       let rec grow round data net =
+         report round data net;
+         if round = dagger then net
+         else
+           let fresh =
+             Solution_net.label ~iterations:inner deck
+               (Rebel.solved_situations ~every:10 deck ~iterations:300
+                  ~leaf:(fun () -> Solution_net.leaf net)
+                  (fun () -> Solution_net.solver net))
+           in
+           let data = Array.append data fresh in
+           grow (round + 1) data (train data)
+       in
+       grow 0 random (train random))
+  in
   let rows = ref [] and curves = ref [] in
   List.iter
     (fun (l, v, query) ->
@@ -63,6 +95,8 @@ let run (name, deck) leaves values queries budgets inner warm recycle samples
         | Lookahead.Current -> ""
         | Mean -> "/avg"
         | Solved when recycle > 1. -> Printf.sprintf "/solved/x%g" recycle
+        | Solved when l = Net && dagger > 0 ->
+            Printf.sprintf "/solved/d%d" dagger
         | Solved -> "/solved"
       in
       let leaf =
@@ -71,6 +105,9 @@ let run (name, deck) leaves values queries budgets inner warm recycle samples
         | Exact -> Some (fun () -> Lookahead.exact ~iterations:inner deck)
         | Policy -> Some (fun () -> Lookahead.on_policy ~iterations:inner deck)
         | Warm -> Some (Lookahead.warm ~iterations:warm deck)
+        | Net when query = Solved ->
+            let net = Lazy.force solution in
+            Some (fun () -> Solution_net.leaf net)
         | Net ->
             let net = Lazy.force net in
             Some (fun () -> Value_net.leaf net)
@@ -87,6 +124,9 @@ let run (name, deck) leaves values queries budgets inner warm recycle samples
                 Lookahead.recycled ~growth:recycle
                   (Lookahead.warm_solver ~iterations:warm deck ())
                   ())
+        | Net when query = Solved ->
+            let net = Lazy.force solution in
+            Some (fun () -> Solution_net.solver net)
         | Full | Policy | Net -> None
       in
       let points =
@@ -282,8 +322,9 @@ let cmds =
                    (CFR-AVG, Brown et al. 2020: the average reach, with the \
                    answer differenced back to the current iterate) or solved \
                    (CFR-AVG as their Theorem 5 states it: solve at the average \
-                   reach, evaluate that solution at the current reach; exact \
-                   and warm leaves only).")
+                   reach, evaluate that solution at the current reach; with \
+                   net leaves a solution net predicts the solved subgame's \
+                   payoff matrix instead).")
         $ Arg.(
             value
             & opt (list positive) [ 30; 100; 300; 1000 ]
@@ -316,6 +357,13 @@ let cmds =
             value
             & opt (list positive) [ 128; 128; 128 ]
             & info [ "hidden" ] ~docv:"LIST" ~doc:"Hidden layer widths.")
+        $ Arg.(
+            value & opt int 0
+            & info [ "dagger" ] ~docv:"N"
+                ~doc:
+                  "Rounds of retraining the solution net on the queries that \
+                   solved resolving with it makes (every 10th, at 300 \
+                   iterations per solve).")
         $ Arg.(value & opt int 1 & info [ "seed" ] ~docv:"N" ~doc:"Seed.")
         $ Arg.(
             value
