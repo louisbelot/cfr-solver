@@ -4177,6 +4177,7 @@ own values. A likely reason: CFR+ keeps zeroing regrets, so the current
 iterate often brings no weight at all of some hand to a leaf. The subgame
 solve then plays that hand arbitrarily and its on-policy value says nothing
 about what the hand is worth. The average reach almost never has such holes.
+The floor experiment under "The policy leaf's holes" below confirms it.
 
 ReBeL also points out that the average policy moves slowly, so a CFR-AVG leaf
 could reuse old answers instead of solving on every iteration.
@@ -4199,6 +4200,130 @@ current average, and a subgame equilibrium can move a long way for a small
 change in ranges, so a solution from a few iterations back can be far from
 the one the trunk should be playing against. The runs are in
 `docs/recycle-leduc.csv` and `docs/recycle-leduc5.csv`.
+
+### Theorem 5 with a network
+
+The sound CFR-AVG above needs a leaf that is solved at one pair of ranges and
+evaluated at another, and a value net that maps ranges to values can't do
+that. But the evaluator has a simple shape. Once the subgame strategy is
+fixed, player 0's counterfactual value for card c0 is
+
+    v0[c0] = stake * sum over c1 of  w(c0, c1) * U(c0, c1) * r1[c1]
+
+where w is the card-removal weight of the pair on that board and U(c0, c1)
+is the expected payoff of the fixed profile, in stakes, when those two cards
+are dealt. Player 1's values use the same matrix: v1 = -stake (w * U)^T r0.
+So a solved subgame is a payoff matrix, and evaluating it at new ranges is a
+matrix-vector product. That is the bilinear form DeepStack writes down for
+terminal nodes, applied to a whole subgame.
+
+`Solution_net` learns that matrix. Its input is the same encoding the value
+net uses (normalized ranges at which the subgame was solved, the board, the
+pot), its output is the n x n matrix U, and the evaluator it returns is the
+product above. The current ranges never go into the network: linearity
+handles them exactly, and the result is zero-sum at any pair of ranges by
+construction.
+
+- `Solution_net.matrix` reads U off any evaluator by probing it with unit
+  vectors (one walk per opponent card), and `Solution_net.evaluator` turns a
+  matrix back into an evaluator. A test runs a full solved-query resolve and
+  checks every one of its leaf answers against the probed matrix to 1e-9.
+  The exploitability of the two runs is not identical (0.1212 against 0.1180
+  at 20 iterations): the two answers differ by about 1e-15, and CFR+ floors a
+  regret of -1e-16 at zero but keeps +1e-16, which is enough to change the
+  played strategy.
+- Labels come from exact 200-iteration solves of random DeepStack-style
+  situations (`Solution_net.generate`, now built on `Pool.map`), and
+  `--dagger N` adds rounds of retraining on the situations the solved search
+  itself asks about (`Rebel.solved_situations`, every 10th query at 300
+  iterations per solve).
+- The loss is a Huber loss over the matrix entries, weighted by how often the
+  pair is dealt at the situation's ranges, w(c0, c1) r0[c0] r1[c1]. The
+  first version weighted every possible pair equally and was worse (table
+  below). Entries for pairs that the ranges almost never reach are not
+  pinned down by the game: any equilibrium of the subgame is a valid label,
+  and equilibria can differ a lot off the path.
+
+```
+$ dune exec cfr-solver -- deepstack -g leduc --leaves exact,policy,net --query current,solved --floor 0.01 --iterations 30,100,300,1000 --csv docs/netsolved-leduc.csv --svg docs/netsolved-leduc.svg
+$ dune exec cfr-solver -- deepstack -g leduc --leaves net --query solved --dagger 2 --iterations 30,100,300,1000 --csv docs/dagger-leduc.csv
+$ dune exec cfr-solver -- deepstack -g leduc5 --leaves net,policy --query solved,current --floor 0.01 --dagger 2 --iterations 30,100,300,1000 --csv docs/netsolved-leduc5.csv
+```
+
+Exploitability of the resolved strategy by CFR+ iterations per re-solve (20,000
+training situations, 20,000 Adam steps, 128x128x128):
+
+| game | leaves | query | 30 | 100 | 300 | 1,000 |
+|---|---|---|---:|---:|---:|---:|
+| leduc | exact | current | 0.112 | 0.0310 | 0.0126 | 0.00672 |
+| leduc | exact | solved | 0.0807 | 0.0180 | 0.00583 | 0.00185 |
+| leduc | value net | current | 0.109 | 0.0608 | 0.0607 | 0.0642 |
+| leduc | solution net, equal weights | solved | 0.0885 | 0.0567 | 0.0655 | 0.0710 |
+| leduc | solution net, equal weights, 2 DAgger rounds | solved | 0.0797 | 0.0441 | 0.0376 | 0.0427 |
+| leduc | solution net | solved | 0.0846 | 0.0543 | 0.0529 | 0.0483 |
+| leduc | solution net, 2 DAgger rounds | solved | 0.0689 | 0.0325 | 0.0324 | 0.0346 |
+| leduc5 | exact | current | 0.0766 | 0.0134 | 0.00327 | 0.000918 |
+| leduc5 | exact | solved | 0.0667 | 0.00840 | 0.00146 | 0.000627 |
+| leduc5 | value net | current | 0.103 | 0.0579 | 0.0559 | 0.0567 |
+| leduc5 | solution net, equal weights | solved | 0.0888 | 0.0635 | 0.0636 | 0.0629 |
+| leduc5 | solution net, 2 DAgger rounds | solved | 0.0904 | 0.0515 | 0.0568 | 0.0586 |
+
+![Solved leaves from a network, on Leduc](docs/netsolved-leduc.svg)
+
+The network version of Theorem 5 works and beats the value net under CFR-D on
+three ranks at every budget, but it keeps a floor set by the network's error
+and does not come near the exact solved leaves. On Leduc with random training
+situations it reaches 0.048 at 1,000 iterations against 0.064 for the value
+net; with two DAgger rounds 0.035. The value net with DAgger did better
+on 2026-12-05 (0.030, 0.027 and 0.024 after one, two and three rounds), so the
+sound update does not buy back what the harder target costs. On five ranks
+the two nets are level (0.059 against 0.057 at 1,000) and DAgger changes
+little. The matrix has n^2 entries against 2n values, and its range-weighted
+error is larger: 0.077 stakes on held-out Leduc situations against 0.056 for
+the value net, 0.13 against 0.076 on five ranks. A resolve at 1,000
+iterations takes 9 s with the solution net against 413 s with exact solved
+leaves (same machine, same load).
+
+### The policy leaf's holes
+
+The on-policy control (`--leaves policy`) solves the subgame at the current
+ranges and returns that solution's own values, and on 2026-12-06 it stalled
+near 0.1. The guess was that the CFR+ current iterate brings zero reach of
+some hands to a leaf, the solve then plays those hands arbitrarily, and
+their values are noise. `Lookahead.on_policy ~floor` tests it: the subgame is
+solved at each range plus `floor` times its mean entry, so every hand gets a
+little reach, and the solution is still evaluated at the real ranges. The
+floor is relative to the range's own scale, so the leaf stays homogeneous in
+each range (tested).
+
+| game | leaves | 30 | 100 | 300 | 1,000 |
+|---|---|---:|---:|---:|---:|
+| leduc | policy | 0.141 | 0.137 | 0.0870 | 0.0956 |
+| leduc | policy, floor 0.01 | 0.116 | 0.0299 | 0.0129 | 0.00656 |
+| leduc | policy, floor 0.1 | 0.0898 | 0.0323 | 0.0216 | 0.0201 |
+| leduc | exact (best response) | 0.112 | 0.0310 | 0.0126 | 0.00672 |
+| leduc5 | policy | 0.124 | 0.120 | 0.109 | 0.103 |
+| leduc5 | policy, floor 0.01 | 0.0582 | 0.00868 | 0.00249 | 0.00155 |
+| leduc5 | exact (best response) | 0.0766 | 0.0134 | 0.00327 | 0.000918 |
+
+A 1% floor fixes it completely. On Leduc the floored policy leaf lands on the
+best-response leaf to within 4% at every budget (the two lines overlap in the
+chart above). On five ranks it is better than best-response values up to 300
+iterations and worse at 1,000. A 10% floor distorts the solve too much and
+stalls at 0.020. So the zero-reach holes were the whole problem, and the
+solution's own values are as good a leaf as best responses once every hand
+is in the subgame.
+
+Tests: the probed matrix reproduces an exact evaluator at random ranges and
+answers every leaf query of a real solved resolve to 1e-9; the solution net
+is zero-sum and bilinear (scaling one range scales the other player's values
+and nothing else); pairs that can't be dealt get 0; a training situation in
+which no pair can be dealt no longer turns the network into NaN (it did
+before the guard); labels don't depend on the number of domains; training
+halves the held-out error; solved-search situations are round-2 states with
+mass on both sides; `Pool.map` keeps order for any domain count; the policy
+floor at 0 is the plain policy leaf, the floored leaf is homogeneous in each
+range, and a negative floor is refused.
 
 ### Pool workers that retire
 
