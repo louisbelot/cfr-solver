@@ -1,0 +1,5 @@
+variant,iterations,resolves,leaf_calls,exploitability,seconds
+net/iterates/solved/d2,30,112,3477,0.06887909,0.09
+net/iterates/solved/d2,100,112,11457,0.03254004,0.26
+net/iterates/solved/d2,300,112,34257,0.03235846,0.72
+net/iterates/solved/d2,1000,112,114057,0.03459379,2.60

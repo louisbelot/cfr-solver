@@ -1,0 +1,13 @@
+variant,iterations,resolves,leaf_calls,exploitability,seconds
+net/iterates/solved/d2,30,182,5795,0.09042004,0.41
+net/iterates/solved/d2,100,182,19095,0.05152642,2.11
+net/iterates/solved/d2,300,182,57095,0.05674746,5.38
+net/iterates/solved/d2,1000,182,190095,0.05862044,19.07
+net/iterates,30,182,5795,0.10253043,0.48
+net/iterates,100,182,19095,0.05784588,1.23
+net/iterates,300,182,57095,0.05585765,4.36
+net/iterates,1000,182,190095,0.05668798,14.10
+policy/f0.01/iterates,30,182,5795,0.05818410,23.33
+policy/f0.01/iterates,100,182,19095,0.00867722,76.36
+policy/f0.01/iterates,300,182,57095,0.00248691,223.01
+policy/f0.01/iterates,1000,182,190095,0.00155447,808.17
