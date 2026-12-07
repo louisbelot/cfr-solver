@@ -60,7 +60,8 @@ let reach (deck : Leduc.deck) e =
       (weights deck e.position)
   in
   let total = Array.fold_left ( +. ) 0. p in
-  Array.map (fun x -> float_of_int (n * n) *. x /. total) p
+  if total > 0. then Array.map (fun x -> float_of_int (n * n) *. x /. total) p
+  else p
 
 let train ?(hidden = [ 64; 64 ]) ?(steps = 4000) ?(batch = 128) ?(lr = 1e-3)
     ~seed (deck : Leduc.deck) examples =

@@ -52,6 +52,22 @@ let impossible_pairs_are_zero () =
     "no mass" (Array.make 9 0.)
     (Solution_net.payoffs net position [| 0.; 0.; 0. |] [| 0.6; 0.1; 0.3 |])
 
+let unreachable_pairs_train () =
+  let board = Option.get position.board in
+  let only = Array.init 3 (fun c -> if c = board then 1. else 0.) in
+  let dead =
+    Solution_net.solve ~iterations:10 deck
+      { at = position; q0 = only; q1 = only }
+  in
+  let data =
+    Array.append [| dead |]
+      (Solution_net.generate ~seed:1 ~iterations:10 deck 4)
+  in
+  let net = Solution_net.train ~steps:50 ~batch:8 ~seed:2 deck data in
+  Array.iter
+    (fun x -> if Float.is_nan x then Alcotest.fail "nan")
+    (Solution_net.payoffs net position [| 0.3; 0.5; 0.2 |] [| 0.6; 0.1; 0.3 |])
+
 let same_data_any_domains () =
   let a = Solution_net.generate ~domains:1 ~seed:7 ~iterations:20 deck 10
   and b = Solution_net.generate ~domains:4 ~seed:7 ~iterations:20 deck 10 in
@@ -111,6 +127,7 @@ let tests =
       net_is_zero_sum_and_bilinear;
     Alcotest.test_case "impossible pairs are zero" `Quick
       impossible_pairs_are_zero;
+    Alcotest.test_case "unreachable pairs train" `Quick unreachable_pairs_train;
     Alcotest.test_case "data independent of domains" `Quick
       same_data_any_domains;
     Alcotest.test_case "training lowers held-out error" `Quick training_helps;
