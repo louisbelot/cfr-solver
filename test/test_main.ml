@@ -29,6 +29,7 @@ let () =
       ("leduc", Test_leduc.tests);
       ("lookahead", Test_lookahead.tests);
       ("deepstack", Test_deepstack.tests);
+      ("solution net", Test_solution_net.tests);
       ("liars dice", Test_liars_dice.tests);
       ("goofspiel", Test_goofspiel.tests);
       ("phantom", Test_phantom.tests);
