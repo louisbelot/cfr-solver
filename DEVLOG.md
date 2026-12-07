@@ -4469,3 +4469,70 @@ ranges, so it needs a second input or a cheap evaluator); test the
 zero-reach guess for the on-policy control by flooring the current reach;
 a 16-domain Deep CFR timing on an idle machine; ReBeL with bootstrapped
 targets inside round 2.
+
+## 2026-12-07: Theorem 5 leaves from a network, and the policy leaf's holes
+
+Two follow-ups from yesterday: run the sound CFR-AVG without the exact
+solver, and test the zero-reach guess for the bad on-policy control.
+
+Built:
+
+- `Solution_net`: a network for a solved subgame. With the subgame strategy
+  fixed, v0 = stake (w * U) r1 and v1 = -stake (w * U)^T r0, where U(c0, c1)
+  is the profile's expected payoff for that deal and w the card-removal
+  weight. So the net takes the ranges the subgame was solved at and outputs
+  the n x n matrix U, and the evaluator is a matrix-vector product. The
+  current ranges never enter the net; linearity handles them exactly and the
+  answer is zero-sum by construction.
+- `Solution_net.matrix` probes any evaluator with unit vectors to read U off
+  it, `Solution_net.evaluator` goes the other way. Labels are exact
+  200-iteration solves of the same random situations the value net uses.
+- Loss weighted by how often each pair is dealt at the situation's ranges.
+  Equal weights were worse; off-path entries of U depend on which subgame
+  equilibrium the solver happened to find.
+- `Rebel.record` is polymorphic now (it wraps leaves or solvers), plus
+  `Rebel.solved_situations` for DAgger on solved queries.
+- `Pool.map`, which `Value_net.label` and `Solution_net.label` share.
+- `Lookahead.on_policy ?floor`: solve at each range plus floor times its mean
+  entry, evaluate at the real range.
+- CLI: `deepstack --leaves net --query solved [--dagger N]`, `--floor F`.
+
+Results (exploitability at 30/100/300/1,000 CFR+ iterations per re-solve):
+
+1. Leduc, solution net on random situations: 0.0846/0.0543/0.0529/0.0483
+   against the value net under CFR-D at 0.109/0.0608/0.0607/0.0642. Two
+   DAgger rounds: 0.0689/0.0325/0.0324/0.0346. The value net's own DAgger
+   from 2026-12-05 was 0.027 after two rounds, so the sound update does not
+   make up for the harder target. Held-out range-weighted error: 0.077 stakes
+   for the matrix, 0.056 for the value net.
+2. Equal-weight loss for comparison: 0.0885/0.0567/0.0655/0.0710, and
+   0.0797/0.0441/0.0376/0.0427 after two DAgger rounds.
+3. Five ranks: value net 0.103/0.0579/0.0559/0.0567, solution net with two
+   DAgger rounds 0.0904/0.0515/0.0568/0.0586. Level. The matrix has 25
+   entries here and its held-out error is 0.13.
+4. Speed: 9.3 s per Leduc resolve at 1,000 iterations with the solution net,
+   413 s with exact solved leaves, measured in the same run.
+5. Floor: Leduc policy leaves with floor 0.01 give 0.116/0.0299/0.0129/0.00656,
+   within 4% of best-response leaves (0.112/0.0310/0.0126/0.00672) at every
+   budget; unfloored they were 0.141/0.137/0.0870/0.0956. Floor 0.1:
+   0.0898/0.0323/0.0216/0.0201. Five ranks with floor 0.01:
+   0.0582/0.00868/0.00249/0.00155, better than best-response leaves up to
+   300 (0.0766/0.0134/0.00327) and worse at 1,000 (0.000918). So the guess
+   was right: zero-reach hands were the whole problem with on-policy values.
+6. An integration test first compared the exploitability of a resolve with
+   exact solved leaves against the same resolve through the probed matrix.
+   It failed, 0.1212 against 0.1180, though every leaf answer agreed to
+   2e-15. CFR+ floors regrets at zero, so a regret of -1e-16 vs +1e-16 changes
+   the strategy. The test now checks the leaf answers themselves.
+7. The NaN guard: a situation where no pair can be dealt (both ranges only
+   on the board rank in three-rank Leduc) gave a zero total in the loss
+   weights and poisoned the network. The test fails without the guard.
+
+Checks: full suite passes (677 tests, 851 s on a machine loaded by other
+jobs), `dune build @fmt` clean. Intermediate
+commits built in a worktree.
+
+Next: a larger or better-shaped matrix head on five ranks (output the matrix
+in strength order, or factor it as a low-rank product), DAgger rounds past
+two, the floored policy leaf with a value net (does the floor help the net's
+labels too), and ReBeL with bootstrapped targets inside round 2.
