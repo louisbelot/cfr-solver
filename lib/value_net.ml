@@ -51,18 +51,8 @@ let solve ~iterations deck s =
 
 let sample ~iterations deck rng = solve ~iterations deck (situation deck rng)
 
-let label ?(domains = Domain.recommended_domain_count ()) ~iterations deck
-    situations =
-  let count = Array.length situations in
-  let out = Array.make count None in
-  let k = max 1 (min domains count) in
-  Pool.run (Pool.default ()) k (fun j ->
-      let i = ref j in
-      while !i < count do
-        out.(!i) <- Some (solve ~iterations deck situations.(!i));
-        i := !i + k
-      done);
-  Array.map Option.get out
+let label ?domains ~iterations deck situations =
+  Pool.map ?domains (solve ~iterations deck) situations
 
 let generate ?domains ~seed ~iterations deck count =
   label ?domains ~iterations deck
@@ -133,6 +123,8 @@ let targets e =
         (Array.map (fun m -> if m > 0. then 1. else 0.) enc.m1)
     in
     (y, mask)
+
+let features deck position r0 r1 = (encode deck position r0 r1).x
 
 let forward tape net rows x a =
   Autodiff.zero_sum tape
