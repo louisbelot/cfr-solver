@@ -1,3 +1,5 @@
+type 'a query = Leduc_tree.position -> float array -> float array -> 'a
+
 let record ?(every = 1) make =
   let seen = ref [] and calls = ref 0 in
   let wrap () =
@@ -15,4 +17,9 @@ let record ?(every = 1) make =
 let situations ?every ?query deck ~iterations make =
   let leaf, seen = record ?every make in
   ignore (Deepstack.both ~leaf ?query deck ~iterations);
+  seen ()
+
+let solved_situations ?every deck ~iterations ~leaf make =
+  let solver, seen = record ?every make in
+  ignore (Deepstack.both ~leaf ~solver ~query:Solved deck ~iterations);
   seen ()
