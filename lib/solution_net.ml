@@ -52,6 +52,16 @@ let generate ?domains ~seed ~iterations deck count =
 let mask deck position =
   Array.map (fun w -> if w > 0. then 1. else 0.) (weights deck position)
 
+let reach (deck : Leduc.deck) e =
+  let n = deck.ranks in
+  let p =
+    Array.mapi
+      (fun i w -> w *. e.q0.(i / n) *. e.q1.(i mod n))
+      (weights deck e.position)
+  in
+  let total = Array.fold_left ( +. ) 0. p in
+  Array.map (fun x -> float_of_int (n * n) *. x /. total) p
+
 let train ?(hidden = [ 64; 64 ]) ?(steps = 4000) ?(batch = 128) ?(lr = 1e-3)
     ~seed (deck : Leduc.deck) examples =
   let k = deck.ranks * deck.ranks and d = Value_net.dim deck in
@@ -61,7 +71,7 @@ let train ?(hidden = [ 64; 64 ]) ?(steps = 4000) ?(batch = 128) ?(lr = 1e-3)
   let rows =
     Array.map
       (fun e ->
-        (Value_net.features deck e.position e.q0 e.q1, e.u, mask deck e.position))
+        (Value_net.features deck e.position e.q0 e.q1, e.u, reach deck e))
       examples
   in
   let xs = Array.make (batch * d) 0. and ys = Array.make (batch * k) 0. in
