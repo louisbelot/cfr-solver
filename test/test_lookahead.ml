@@ -351,6 +351,32 @@ let recycled_growth_one_is_plain () =
     (Lookahead.exploitability a)
     (Lookahead.exploitability b)
 
+let policy_floor () =
+  let deck = Leduc.standard in
+  let plain = Lookahead.solver ~iterations:50 deck position r0 r1 r0 r1 in
+  let zero = Lookahead.on_policy ~floor:0. ~iterations:50 deck position r0 r1 in
+  Alcotest.(check (array (float 0.))) "floor 0 v0" (fst plain) (fst zero);
+  Alcotest.(check (array (float 0.))) "floor 0 v1" (snd plain) (snd zero);
+  let h0 = [| 0.; 0.3; 0.25 |] in
+  let v0, v1 =
+    Lookahead.on_policy ~floor:0.2 ~iterations:50 deck position h0 r1
+  in
+  let w0, w1 =
+    Lookahead.on_policy ~floor:0.2 ~iterations:50 deck position
+      (Array.map (( *. ) 2.) h0)
+      (Array.map (( *. ) 3.) r1)
+  in
+  Array.iteri
+    (fun c x -> Alcotest.(check (float 1e-9)) "v0" (3. *. x) w0.(c))
+    v0;
+  Array.iteri
+    (fun c x -> Alcotest.(check (float 1e-9)) "v1" (2. *. x) w1.(c))
+    v1;
+  Alcotest.check_raises "negative"
+    (Invalid_argument "Lookahead.on_policy: floor") (fun () ->
+      ignore
+        (Lookahead.on_policy ~floor:(-0.1) ~iterations:5 deck position r0 r1))
+
 let tests =
   [
     Alcotest.test_case "same infosets as the history game" `Quick same_infosets;
@@ -378,6 +404,7 @@ let tests =
       solved_needs_a_solver;
     Alcotest.test_case "evaluator linear and zero-sum" `Quick
       evaluator_is_linear_and_zero_sum;
+    Alcotest.test_case "policy leaf floor" `Quick policy_floor;
     Alcotest.test_case "evaluator near best response" `Quick
       evaluator_at_its_ranges_is_near_best;
     Alcotest.test_case "solved queries converge" `Quick solved_query_converges;

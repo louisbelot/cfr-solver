@@ -402,8 +402,13 @@ let solver ~iterations deck position r0 r1 =
   run t iterations;
   evaluate t
 
-let on_policy ~iterations deck position r0 r1 =
-  solver ~iterations deck position r0 r1 r0 r1
+let lift floor r =
+  let m = Array.fold_left ( +. ) 0. r /. float_of_int (Array.length r) in
+  Array.map (fun x -> x +. (floor *. m)) r
+
+let on_policy ?(floor = 0.) ~iterations deck position r0 r1 =
+  if not (floor >= 0.) then invalid_arg "Lookahead.on_policy: floor";
+  solver ~iterations deck position (lift floor r0) (lift floor r1) r0 r1
 
 let recycled ~growth solver () =
   if not (growth >= 1.) then invalid_arg "Lookahead.recycled: growth";

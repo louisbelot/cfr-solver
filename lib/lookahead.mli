@@ -51,6 +51,6 @@ val exact : iterations:int -> Leduc.deck -> leaf
 val warm : ?keep:bool -> iterations:int -> Leduc.deck -> unit -> leaf
 val evaluate : t -> evaluator
 val solver : iterations:int -> Leduc.deck -> solver
-val on_policy : iterations:int -> Leduc.deck -> leaf
+val on_policy : ?floor:float -> iterations:int -> Leduc.deck -> leaf
 val recycled : growth:float -> solver -> unit -> solver
 val warm_solver : iterations:int -> Leduc.deck -> unit -> solver
