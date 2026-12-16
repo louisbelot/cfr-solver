@@ -2,27 +2,23 @@ open Cfr_solver
 open Figgie
 
 module A = Figgie_abs.Make (struct
-  let players = 4
-  let rounds = 3
-  let pace = Figgie_abs.Clock
+  let rules =
+    Figgie_abs.{ players = 4; rounds = 3; pace = Clock; abstraction = coarse }
 end)
 
 module E = Figgie_abs.Make (struct
-  let players = 5
-  let rounds = 4
-  let pace = Figgie_abs.Events
+  let rules =
+    Figgie_abs.{ players = 5; rounds = 4; pace = Events; abstraction = coarse }
 end)
 
 module One = Figgie_abs.Make (struct
-  let players = 4
-  let rounds = 1
-  let pace = Figgie_abs.Clock
+  let rules =
+    Figgie_abs.{ players = 4; rounds = 1; pace = Clock; abstraction = coarse }
 end)
 
 module Two = Figgie_abs.Make (struct
-  let players = 4
-  let rounds = 2
-  let pace = Figgie_abs.Events
+  let rules =
+    Figgie_abs.{ players = 4; rounds = 2; pace = Events; abstraction = coarse }
 end)
 
 let hand = [| 5; 2; 2; 1 |]
@@ -38,7 +34,7 @@ let at i q = Array.init 4 (fun k -> if k = i then q else None)
 
 let spot ?(bids = Array.make 4 None) ?(offers = Array.make 4 None) () =
   Figgie_abs.spot ~dealt:hand ~seen:hand ~hand ~others:[| 10; 10; 10 |] ~bids
-    ~offers ~me:0 ~phase:1
+    ~offers ~me:0 ~phase:1 ()
 
 let labels () =
   let s = spot () in
@@ -219,16 +215,16 @@ let event_bot () =
   Alcotest.(check int) "bid, see it, repeat is rejected" 2 (run 2)
 
 module Field = Figgie_abs.Against (struct
-  let players = 4
-  let rounds = 3
-  let pace = Figgie_abs.Events
+  let rules =
+    Figgie_abs.{ players = 4; rounds = 3; pace = Events; abstraction = coarse }
+
   let field = Figgie_bots.[| fundamentalist (); counter (); bottom_feeder |]
 end)
 
 module Idle = Figgie_abs.Against (struct
-  let players = 4
-  let rounds = 3
-  let pace = Figgie_abs.Events
+  let rules =
+    Figgie_abs.{ players = 4; rounds = 3; pace = Events; abstraction = coarse }
+
   let field = Figgie_bots.[| passive; passive; passive |]
 end)
 
@@ -263,9 +259,10 @@ let against_field () =
   Alcotest.check_raises "field size"
     (Invalid_argument "Figgie_abs.Against: one bot per other seat") (fun () ->
       let module _ = Figgie_abs.Against (struct
-        let players = 5
-        let rounds = 2
-        let pace = Figgie_abs.Events
+        let rules =
+          Figgie_abs.
+            { players = 5; rounds = 2; pace = Events; abstraction = coarse }
+
         let field = [| Figgie_bots.passive |]
       end) in
       ())
@@ -291,34 +288,134 @@ let gain (module G : Lazy_mccfr.GAME) iterations =
 let learns () = gain (module One) 400
 let learns_events () = gain (module Two) 400
 
-module Long = Figgie_abs.Make (struct
-  let players = 4
-  let rounds = 14
-  let pace = Figgie_abs.Events
-end)
+let spot_with abs ?(bids = Array.make 4 None) ?(offers = Array.make 4 None)
+    ?(phase = 1) () =
+  Figgie_abs.spot ~abs ~dealt:hand ~seen:hand ~hand ~others:[| 10; 10; 10 |]
+    ~bids ~offers ~me:0 ~phase ()
+
+let book_quotes () =
+  let s = suits.(goal) in
+  let quiet = spot_with Figgie_abs.book () and plain = spot () in
+  Alcotest.(check (array string))
+    "labels"
+    [| "pass"; "bid-step"; "bid-mid"; "offer-step"; "offer-mid" |]
+    quiet.labels;
+  Alcotest.(check bool)
+    "empty book falls back to value" true
+    (quiet.moves.(1) = plain.moves.(1)
+    && quiet.moves.(2) = plain.moves.(2)
+    && quiet.moves.(3) = plain.moves.(4)
+    && quiet.moves.(4) = plain.moves.(3));
+  let bids = at goal (Some { px = 2; who = 1 })
+  and offers = at goal (Some { px = 40; who = 2 }) in
+  let b = spot_with Figgie_abs.book ~bids ~offers () in
+  Alcotest.(check bool) "bid steps" true (b.moves.(1) = Bid (s, 3));
+  Alcotest.(check bool) "offer steps" true (b.moves.(3) = Offer (s, 39));
+  (match (b.moves.(2), b.moves.(4)) with
+  | Bid (_, bid), Offer (_, ask) ->
+      Alcotest.(check bool) "mid bid inside" true (bid >= 3 && bid < 40);
+      Alcotest.(check bool) "mid offer inside" true (ask > 2 && ask <= 39)
+  | _ -> Alcotest.fail "quotes");
+  Alcotest.(check string) "same key as coarse" (spot ~bids ~offers ()).key b.key
+
+let runner_up =
+  let p = goal_probs post in
+  let j = ref (if goal = 0 then 1 else 0) in
+  Array.iteri (fun i x -> if i <> goal && x > p.(!j) then j := i) p;
+  !j
+
+let scoops () =
+  let last (sp : Figgie_abs.spot) = sp.moves.(Array.length sp.moves - 1) in
+  let flag (sp : Figgie_abs.spot) = sp.key.[String.length sp.key - 1] in
+  let cheap = at runner_up (Some { px = 1; who = 2 }) in
+  let s = spot_with Figgie_abs.scoop ~offers:cheap () in
+  Alcotest.(check bool) "scoop" true (last s = Buy suits.(runner_up));
+  Alcotest.(check char) "flag" '1' (flag s);
+  let dear =
+    spot_with Figgie_abs.scoop
+      ~offers:(at runner_up (Some { px = 99; who = 2 }))
+      ()
+  in
+  Alcotest.(check bool) "too dear" false (Array.mem "scoop" dear.labels);
+  Alcotest.(check char) "no flag" '0' (flag dear);
+  let mine =
+    spot_with Figgie_abs.scoop
+      ~offers:(at runner_up (Some { px = 1; who = 0 }))
+      ()
+  in
+  Alcotest.(check bool) "own offer" false (Array.mem "scoop" mine.labels);
+  let plain = spot ~offers:cheap () in
+  Alcotest.(check bool)
+    "coarse never scoops" false
+    (Array.mem "scoop" plain.labels);
+  Alcotest.(check int) "coarse key" 6 (String.length plain.key)
+
+let keys () =
+  let lengths =
+    List.map
+      (fun abs -> String.length (spot_with abs ()).key)
+      Figgie_abs.[ coarse; fine; book; scoop; full ]
+  in
+  Alcotest.(check (list int)) "key lengths" [ 6; 7; 6; 7; 8 ] lengths;
+  let late = spot_with Figgie_abs.coarse ~phase:12 () in
+  Alcotest.(check char) "base 36 round" 'c' late.key.[0];
+  Alcotest.(check string)
+    "rest unchanged"
+    (String.sub (spot ()).key 1 5)
+    (String.sub late.key 1 5);
+  Alcotest.check_raises "round cap"
+    (Invalid_argument "Figgie_abs: at most 34 rounds") (fun () ->
+      Figgie_abs.check
+        {
+          players = 4;
+          rounds = 35;
+          pace = Events;
+          abstraction = Figgie_abs.coarse;
+        })
+
+let walk_game (module G : Lazy_mccfr.GAME) rng f =
+  let rec go s =
+    match G.node s with
+    | Lazy_mccfr.Terminal u -> u
+    | Chance draw -> go (draw rng)
+    | Decision { infoset; actions; next; _ } ->
+        f infoset actions;
+        go (next (Rng.int rng (Array.length actions)))
+  in
+  go G.root
+
+let game abstraction rounds =
+  (module Figgie_abs.Make (struct
+    let rules = Figgie_abs.{ players = 4; rounds; pace = Events; abstraction }
+  end) : Lazy_mccfr.GAME)
+
+let every_abstraction () =
+  let rng = Rng.make 21 in
+  List.iter
+    (fun (abs : Figgie_abs.abstraction) ->
+      let seen = Hashtbl.create 256 in
+      for _ = 1 to 200 do
+        let u =
+          walk_game (game abs 3) rng (fun key actions ->
+              match Hashtbl.find_opt seen key with
+              | Some a -> Alcotest.(check (array string)) key a actions
+              | None -> Hashtbl.add seen key actions)
+        in
+        Alcotest.(check (float 1e-9))
+          "zero sum" 0.
+          (Array.fold_left ( +. ) 0. u)
+      done;
+      Alcotest.(check bool) abs.name true (Hashtbl.length seen > 30))
+    Figgie_abs.abstractions
 
 let long_games () =
   let rng = Rng.make 22 and late = ref 0 in
-  let rec go s =
-    match Long.node s with
-    | Lazy_mccfr.Terminal _ -> ()
-    | Chance draw -> go (draw rng)
-    | Decision { infoset; actions; next; _ } ->
-        if infoset.[0] >= 'a' then incr late;
-        go (next (Rng.int rng (Array.length actions)))
-  in
   for _ = 1 to 100 do
-    go Long.root
+    ignore
+      (walk_game (game Figgie_abs.coarse 14) rng (fun key _ ->
+           if key.[0] >= 'a' then incr late))
   done;
-  Alcotest.(check bool) "rounds past nine" true (!late > 0);
-  Alcotest.check_raises "round cap"
-    (Invalid_argument "Figgie_abs: at most 34 rounds") (fun () ->
-      let module _ = Figgie_abs.Make (struct
-        let players = 4
-        let rounds = 35
-        let pace = Figgie_abs.Events
-      end) in
-      ())
+  Alcotest.(check bool) "rounds past nine" true (!late > 0)
 
 let tests =
   [
@@ -330,6 +427,10 @@ let tests =
     Alcotest.test_case "event rounds" `Quick event_rounds;
     Alcotest.test_case "event bot" `Quick event_bot;
     Alcotest.test_case "against the field" `Quick against_field;
+    Alcotest.test_case "book quotes" `Quick book_quotes;
+    Alcotest.test_case "scoop" `Quick scoops;
+    Alcotest.test_case "keys" `Quick keys;
+    Alcotest.test_case "every abstraction" `Quick every_abstraction;
     Alcotest.test_case "long games" `Quick long_games;
     Alcotest.test_case "learns" `Slow learns;
     Alcotest.test_case "learns on events" `Slow learns_events;
