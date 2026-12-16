@@ -291,6 +291,35 @@ let gain (module G : Lazy_mccfr.GAME) iterations =
 let learns () = gain (module One) 400
 let learns_events () = gain (module Two) 400
 
+module Long = Figgie_abs.Make (struct
+  let players = 4
+  let rounds = 14
+  let pace = Figgie_abs.Events
+end)
+
+let long_games () =
+  let rng = Rng.make 22 and late = ref 0 in
+  let rec go s =
+    match Long.node s with
+    | Lazy_mccfr.Terminal _ -> ()
+    | Chance draw -> go (draw rng)
+    | Decision { infoset; actions; next; _ } ->
+        if infoset.[0] >= 'a' then incr late;
+        go (next (Rng.int rng (Array.length actions)))
+  in
+  for _ = 1 to 100 do
+    go Long.root
+  done;
+  Alcotest.(check bool) "rounds past nine" true (!late > 0);
+  Alcotest.check_raises "round cap"
+    (Invalid_argument "Figgie_abs: at most 34 rounds") (fun () ->
+      let module _ = Figgie_abs.Make (struct
+        let players = 4
+        let rounds = 35
+        let pace = Figgie_abs.Events
+      end) in
+      ())
+
 let tests =
   [
     Alcotest.test_case "spot" `Quick labels;
@@ -301,6 +330,7 @@ let tests =
     Alcotest.test_case "event rounds" `Quick event_rounds;
     Alcotest.test_case "event bot" `Quick event_bot;
     Alcotest.test_case "against the field" `Quick against_field;
+    Alcotest.test_case "long games" `Quick long_games;
     Alcotest.test_case "learns" `Slow learns;
     Alcotest.test_case "learns on events" `Slow learns_events;
   ]
