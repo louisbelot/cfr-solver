@@ -26,6 +26,7 @@ let () =
       ("bidding", Test_bidding.tests);
       ("figgie", Test_figgie.tests);
       ("figgie abs", Test_figgie_abs.tests);
+      ("figgie lbr", Test_figgie_lbr.tests);
       ("leduc", Test_leduc.tests);
       ("lookahead", Test_lookahead.tests);
       ("deepstack", Test_deepstack.tests);
