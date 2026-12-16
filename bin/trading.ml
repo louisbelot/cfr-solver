@@ -96,11 +96,12 @@ let mean_stderr xs =
 
 let uniform _ n = Array.make n (1. /. float_of_int n)
 
-let solve_figgie players pace rounds field sampling iterations br playouts games
-    ticks seed top =
+let solve_figgie players pace rounds abstraction field sampling iterations br
+    playouts games ticks seed top =
   if players < 4 || players > 5 then Error (`Msg "figgie takes 4 or 5 players")
   else if rounds < 1 then Error (`Msg "rounds must be positive")
   else
+    let rules = Figgie_abs.{ players; rounds; pace; abstraction } in
     let bots =
       [| B.fundamentalist (); B.counter (); B.bottom_feeder; B.noise |]
     in
@@ -110,16 +111,12 @@ let solve_figgie players pace rounds field sampling iterations br playouts games
     let (module A : Lazy_mccfr.GAME) =
       if field then
         (module Figgie_abs.Against (struct
-          let players = players
-          let rounds = rounds
-          let pace = pace
+          let rules = rules
           let field = fill
         end))
       else
         (module Figgie_abs.Make (struct
-          let players = players
-          let rounds = rounds
-          let pace = pace
+          let rules = rules
         end))
     in
     let module Z = Lazy_mccfr.Make (A) in
@@ -180,8 +177,9 @@ let solve_figgie players pace rounds field sampling iterations br playouts games
         in
         Format.printf "%-16s %+10.2f %8.2f@." b.name r.(0).mean r.(0).stderr)
       [
-        Figgie_abs.bot ~name:"mccfr" ~pace ~rounds blueprint;
-        Figgie_abs.bot ~name:"abstract-uniform" ~pace ~rounds uniform;
+        Figgie_abs.bot ~abs:abstraction ~name:"mccfr" ~pace ~rounds blueprint;
+        Figgie_abs.bot ~abs:abstraction ~name:"abstract-uniform" ~pace ~rounds
+          uniform;
         B.fundamentalist ();
         B.counter ();
         B.passive;
@@ -304,6 +302,23 @@ let edge_cmd =
           fundamentalist, a bottom-feeder and a noise trader.")
     Term.(const edge_sweep $ edges $ games $ ticks $ seed $ svg)
 
+let abstraction_arg =
+  Arg.(
+    value
+    & opt
+        (enum
+           (List.map
+              (fun (a : Figgie_abs.abstraction) -> (a.name, a))
+              Figgie_abs.abstractions))
+        Figgie_abs.coarse
+    & info [ "abs" ]
+        ~doc:
+          "Abstraction. $(b,coarse): four confidence buckets, quotes at fixed \
+           fractions of value. $(b,fine): eight confidence buckets and a band \
+           for the value of one more card. $(b,book): quotes one tick inside \
+           the book or halfway to value. $(b,scoop): also buy other suits \
+           offered below their value. $(b,full): fine, book and scoop.")
+
 let solve_cmd =
   let opt_int names v doc = Arg.(value & opt int v & info names ~doc) in
   Cmd.v
@@ -331,6 +346,7 @@ let solve_cmd =
                    event everyone gets one closing turn to take quotes.")
         $ opt_int [ "rounds" ] 3
             "Rounds in the training game (events with $(b,--pace events))."
+        $ abstraction_arg
         $ Arg.(
             value & flag
             & info [ "field" ]
