@@ -135,9 +135,48 @@ let likelihoods () =
   Alcotest.(check (float 0.)) "pass under pass" 1. (w Pass (only 0));
   Alcotest.(check (float 0.)) "bid under pass" 0. (w sp.moves.(1) (only 0))
 
+let deterministic () =
+  let cfg = { L.default with samples = 4; proposals = 32 } in
+  let a = L.evaluate ~domains:1 cfg rules uniform ~games:12 ~seed:3
+  and b = L.evaluate ~domains:3 cfg rules uniform ~games:12 ~seed:3 in
+  Alcotest.(check (array (float 0.))) "lbr" a.lbr b.lbr;
+  Alcotest.(check (array (float 0.))) "base" a.base b.base;
+  Alcotest.(check int) "decisions" a.stats.decisions b.stats.decisions
+
+let passive_field () =
+  let cfg = { L.default with samples = 4; proposals = 32 } in
+  let r = L.evaluate cfg rules (only 0) ~games:40 ~seed:4 in
+  Alcotest.(check int) "nothing to take" 0 r.stats.takes;
+  Alcotest.(check (array (float 1e-9))) "no trade, same pnl" r.base r.lbr
+
+let mean_se d =
+  let n = float_of_int (Array.length d) in
+  let m = Array.fold_left ( +. ) 0. d /. n in
+  let v = Array.fold_left (fun a x -> a +. ((x -. m) ** 2.)) 0. d in
+  (m, sqrt (v /. (n *. (n -. 1.))))
+
+let beats_uniform () =
+  let cfg =
+    {
+      L.default with
+      samples = 8;
+      proposals = 64;
+      grid = [| 2; 4; 6; 8; 10; 13; 16; 20 |];
+    }
+  in
+  let r = L.evaluate cfg rules uniform ~games:800 ~seed:5 in
+  let m, se = mean_se (Array.map2 ( -. ) r.lbr r.base) in
+  Alcotest.(check bool)
+    (Printf.sprintf "gain %.2f, stderr %.2f" m se)
+    true
+    (m > 3. *. se)
+
 let tests =
   [
     Alcotest.test_case "candidates are legal" `Quick candidates_legal;
     Alcotest.test_case "proposals" `Quick proposals_fit;
     Alcotest.test_case "likelihood" `Quick likelihoods;
+    Alcotest.test_case "deterministic across domains" `Quick deterministic;
+    Alcotest.test_case "passive field" `Quick passive_field;
+    Alcotest.test_case "beats uniform" `Slow beats_uniform;
   ]
