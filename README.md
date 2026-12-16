@@ -21,7 +21,8 @@ price, second price and all-pay, with reserves, checked against the Bayes-Nash
 bid functions and the discrete theorems in exact arithmetic) and an
 interview-style market-making card game solved exactly, and Figgie gets a full
 rules engine with exact Bayesian hand values, a field of bots and an MCCFR
-agent trained on an abstraction of it. Against a
+agent trained on an abstraction of it, checked by a local best response that
+quotes any price in any suit. Against a
 known or observed opponent it computes restricted Nash and data-biased
 responses, which trade exploitation for worst-case loss, and plays repeated
 sessions that only risk what they have already won. PSRO grows populations of
@@ -2889,6 +2890,114 @@ prices, while the abstraction only trades the suspected goal suit and dumps
 into bids on the others, so the cheap offers in the other three suits go to
 the bots.
 
+### A local best response with the real action set
+
+The abstract best response above plays with the abstract actions and reads
+the same short key, so it can only find holes the abstraction can express.
+`Figgie_lbr` checks the profile from outside. It is a local best response in
+the sense of Lisý and Bowling (2017), who used it to show that the abstraction
+poker bots of the time were far more exploitable than anyone had measured. At
+each of its turns seat 0 lists every move the engine would accept on a price
+grid: pass, lift or hit any quote, and a resting bid or offer in any suit at
+1 to 8, 10 to 20 in steps of two, 23, 26 and 30, plus one tick inside the
+current best quote. It scores each one and plays the best. The other seats
+play the profile throughout. The training game's protocol stays (rounds end
+at an event, a closing take-only turn), so this is a lower bound on how much a
+deviation gains in that game with no limit on prices or suits.
+
+Scoring needs the hidden hands. Seat 0 draws a deck from its posterior given
+its own hand, deals the remaining cards at random, and discards deals in
+which some player sold a card it never had or has an offer resting without a
+card behind it. Each surviving deal is weighted by the probability the
+profile gives to every move the other seats actually made, recomputed from the
+sampled hands. That weight carries real information: abstract prices are
+fractions of the value of one more card, so a bid at 7 rules out most hands. 16
+deals are resampled by weight from 256 proposals (up to four batches of 256 if
+none explains the moves, then the consistent deals unweighted; the output
+counts those decisions). Every candidate is rolled out on the same 16 deals
+with the same seeds, so the comparison between two moves is far less noisy
+than either value. After its move seat 0 assumes it passes to the end, the
+counterpart of LBR's check/call; `--continuation profile` plays the profile
+instead (against the full abstraction below it finds $0.84 against $1.13
+passive, within noise of each other).
+
+```
+$ cfr-solver figgie-cfr -n 20000 --br 20000 --playouts 40000 --games 4000 --ticks 3 --top 6 --lbr 6000
+seat 0 against 3 copies of a fixed profile, 40000 paired deals
+profile              itself    best response             gain
+uniform        +0.01 +- 0.25     +3.34 +- 0.26     +3.33 +- 0.10
+mccfr          -0.09 +- 0.25     -0.23 +- 0.25     -0.15 +- 0.04
+
+local best response at seat 0 (16 samples of 256 proposals, passive continuation), 6000 games
+profile              itself              lbr             gain   pass  quote   take  seconds
+uniform        +0.29 +- 0.65     +6.73 +- 0.68     +6.43 +- 0.35  37.5%  44.1%  18.4%    109.6
+  775 of 12499 decisions had no proposal the profile could explain
+mccfr          -0.35 +- 0.64     +2.23 +- 0.66     +2.58 +- 0.32  45.7%  42.7%  11.6%    101.7
+  301 of 11081 decisions had no proposal the profile could explain
+```
+
+(Training checkpoints, the field games and the infoset list cut.) Three event
+rounds, 20,000 iterations. The abstract best response, after 20,000
+iterations of its own, finds nothing against the MCCFR profile (-0.15). The
+local best response takes $2.58 a game from it on the same game, about eight
+standard errors, quoting on 43% of its turns and taking on 12%. Each game is paired: the deal and the other seats'
+random draws are the same for the profile and for the local best response
+until the first move where they differ. Seconds are wall time on 16 domains.
+
+### Searching the abstraction
+
+`--abs` picks the abstraction. `fine` has eight confidence buckets instead of
+four (cuts at 0.4, 0.5, 0.6, 0.7, 0.8, 0.9 and 0.97) and adds the value of one
+more card of the goal suit in bands of $4 (over 4,000 four-player deals the
+value at the start runs from under $4 to over $40, with most hands between 4
+and 8, 16 and 20, or 24 and 28). `book` keeps the key but quotes relative
+to the book: one tick inside the best quote, or halfway between it and the
+card's value, and falls back to the fixed fractions when that side is empty.
+`scoop` adds a buy of another suit offered below what one more card of it is
+worth, the mirror of the dump, with a flag in the key. `full` is all three.
+The key length tells them apart, and the round is one base-36 character, so
+the key works up to 34 rounds. Each was trained and checked as above, with the
+same seeds:
+
+| abstraction | infosets | abstract BR gain | LBR gain | field, 3 ticks |
+|-------------|---------:|-----------------:|---------:|---------------:|
+| coarse      |      580 |     -0.15 ± 0.04 | +2.58 ± 0.32 | +5.01 ± 0.88 |
+| fine        |    1,523 |     -0.30 ± 0.06 | +3.41 ± 0.34 | +4.31 ± 0.87 |
+| book        |      599 |     -0.14 ± 0.04 | +2.48 ± 0.33 | +4.86 ± 0.88 |
+| scoop       |      803 |     -0.35 ± 0.06 | +2.16 ± 0.34 | +4.34 ± 0.87 |
+| full        |    2,005 |     -0.65 ± 0.07 | +1.13 ± 0.31 | +4.60 ± 0.88 |
+
+The abstract best response cannot tell these apart; all five look like
+equilibria from inside. The local best response can. Finer beliefs alone made
+the profile more exploitable at this budget: two and a half times the
+infosets for the same 20,000 iterations. Book-relative quotes alone changed
+nothing measurable. Scooping helped a little, and all three together cut the
+gain to $1.13, less than half of coarse. The field column (one seat against
+the fundamentalist, counter and bottom-feeder, same deals) does not follow
+the same order: coarse still makes the most. Being hard to exploit and making
+money from three particular rule bots are different targets.
+
+The same idea on the five-player field-trained bot, where the noise trader
+quotes every suit at random prices, did not pay off. Trained exactly as in the
+five-player run above (six event rounds, 100,000 iterations of average
+strategy sampling, then 4,000 games of 200 ticks):
+
+| abstraction | infosets | mean pnl     |
+|-------------|---------:|-------------:|
+| coarse      |    1,278 | +9.23 ± 0.76 |
+| scoop       |    2,073 | +9.04 ± 0.84 |
+| full        |    4,892 | -6.44 ± 0.95 |
+
+The coarse run reproduces the earlier number to the cent. Scooping costs
+nothing and gains nothing, and the full abstraction loses $6.44 a game. I do
+not know why yet. It has 3.8 times the infosets of coarse for the same
+iterations, and its book-relative quotes were never tried against bots that
+act at every tick. Training past nine event
+rounds now works (the key no longer collides at round 10), but it is not
+cheap: the five-player field game with 12 event rounds touched 421 million
+nodes in its first 1,000 iterations (487 s), where six rounds need 97 million
+for all 100,000.
+
 ## Exploiting an opponent
 
 An equilibrium never loses to anyone, but it also leaves most of a weak
@@ -5473,6 +5582,19 @@ alone fixes the action set and that payoffs sum to zero, 40 bot games check
 that card counting never rules out the true deck, and a short training run
 has to beat the uniform profile by four standard errors on paired deals.
 Leaving the junk flag out of the key fails three of those tests.
+The same key and payoff checks run for every abstraction, a 14-round game
+checks that rounds past nine get their own key, and the book prices and the
+scoop are checked by hand on a fixed hand.
+
+The local best response: every candidate move is accepted by the engine on
+300 random tables (and quotes rest instead of trading), proposed deals keep
+the player's own hand and match the deck card for card, and their deck
+frequencies match the posterior within four standard errors over 6,000 draws.
+The deal weights are checked on hand-built histories, results are identical
+on one and three domains, a field that only passes leaves nothing to win,
+and against the uniform profile it has to gain more than three standard
+errors. Dropping the sold-card check, the move likelihoods or the
+backed-offer check, or allowing quotes in the closing turn, each fails a test.
 
 Opponent exploitation: the value of the restricted game from CFR+ is checked
 against the exact sequence-form LP of the same game for four (model, p) pairs
