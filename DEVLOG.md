@@ -4536,3 +4536,93 @@ Next: a larger or better-shaped matrix head on five ranks (output the matrix
 in strength order, or factor it as a low-rank product), DAgger rounds past
 two, the floored policy leaf with a value net (does the floor help the net's
 labels too), and ReBeL with bootstrapped targets inside round 2.
+
+## 2026-12-15: a local best response for Figgie, and an abstraction search
+
+Back to the trading games after two weeks of search and learning. The Figgie
+profile looked unexploitable, but only to a best response that used the same
+seven abstract actions and the same short key. Today's question was how much
+a player with the whole action set takes from it, and whether a different
+abstraction holds up better.
+
+Built:
+
+- `Figgie_abs` takes an abstraction record: confidence cuts, an optional band
+  for the value of one more card, `Value` or `Book` quoting, and the `scoop`
+  action (buy another suit offered below its value). Presets `coarse` (the
+  old one, keys unchanged), `fine`, `book`, `scoop`, `full`; `--abs` on the
+  CLI.
+- The round protocol is plain functions now: `step` (over, a chance draw, or
+  whose move it is) and `advance` over a public `state` type, with
+  `situation`/`spot_at` building a seat's spot. `Make`/`Against` are thin
+  wrappers, and the configs are one `rules` record.
+- The round in the key is one base-36 character, so rounds 10 to 34 no longer
+  collide with round 1 followed by a confidence digit.
+- `Figgie_lbr`: local best response (Lisý and Bowling 2017) for seat 0 with
+  the engine's full action set on a price grid, sampled worlds weighted by
+  the profile's likelihood of the other seats' moves, common random numbers
+  across candidates, passive or profile continuation, parallel over games
+  with `Pool.map`.
+- CLI: `figgie-cfr --lbr N [--samples --proposals --continuation]`.
+
+Design notes:
+
+1. Values are lazy per suit. The scoop needs the buy value of every suit,
+   but forcing all four for the coarse abstraction would have made it pay for
+   three it never reads. A 3,000-iteration coarse run gives the same output
+   byte for byte as before the refactor.
+2. Worlds: deck from the posterior given the own hand only, the rest dealt
+   uniformly, rejected if a trade needs a card the seller never had or a
+   resting offer has no card behind it, then weighted by the product of the
+   profile's probabilities for every observed move of the other seats
+   (recomputed under the sampled hands) and resampled. Using the posterior
+   with seen cards as the proposal would double count the trades.
+3. The backed-offer check came from a crash, not from planning: a rollout in
+   a sampled world filled a true resting offer from a seat that held none of
+   that suit, a hand went to -1 and `Figgie.pack` raised `Char.chr`. Resting
+   offers are public evidence about hands and belong in the posterior.
+4. The pairing bug: `play` split its thinking stream off the game's stream
+   before the deal, so the local best response and the baseline were dealt
+   different cards and the "paired" gain had the stderr of an unpaired one
+   (1.57 on 2,000 games). Splitting from a copy fixed it: 0.59 on the same
+   2,000 games, and the passive-field test (no trades possible, so the two
+   P&Ls must agree game by game) now passes.
+5. Exact prices are sharp evidence: an abstract bid at 0.6 of value pins the
+   bidder's value to a narrow range, and against the uniform profile 6% of
+   decisions find no proposal among 4 x 256 that explains every move. Those
+   fall back to the consistent deals unweighted and are counted.
+
+Results, four players, three event rounds, 20,000 iterations each, seed 1:
+
+| abstraction | infosets | abstract BR gain | LBR gain | field, 3 ticks |
+|-------------|---------:|-----------------:|---------:|---------------:|
+| coarse      |      580 |     -0.15 ± 0.04 | +2.58 ± 0.32 | +5.01 ± 0.88 |
+| fine        |    1,523 |     -0.30 ± 0.06 | +3.41 ± 0.34 | +4.31 ± 0.87 |
+| book        |      599 |     -0.14 ± 0.04 | +2.48 ± 0.33 | +4.86 ± 0.88 |
+| scoop       |      803 |     -0.35 ± 0.06 | +2.16 ± 0.34 | +4.34 ± 0.87 |
+| full        |    2,005 |     -0.65 ± 0.07 | +1.13 ± 0.31 | +4.60 ± 0.88 |
+
+Uniform profile: LBR gain +6.43 ± 0.35 (coarse quoting), against +3.33 for
+the abstract best response. With the profile as continuation the full
+abstraction gives +0.84 ± 0.31, within noise of passive. 6,000 LBR games
+take about 100 s per profile on 16 domains.
+
+Five-player field-trained bot (six event rounds, 100,000 iterations of
+average strategy sampling, 4,000 games of 200 ticks): coarse +9.23 (the
+README number, reproduced), scoop +9.04, full -6.44. The scoop does not get
+the noise trader's offers into the bot's P&L, and the full abstraction is a
+clear loss I have not explained. Twelve event rounds in the same game cost
+421 million nodes and 487 s in the first 1,000 iterations, so that run was
+stopped.
+
+Checks: full suite passes (688 tests, 304 s), `dune build @fmt` clean, each
+intermediate commit built and passed the Figgie tests. Four deliberate
+breaks in `Figgie_lbr` (no sold-card check, no likelihoods, no backed-offer
+check, quotes in the closing turn) each fail a test.
+
+Next: why the full abstraction loses in 200-tick games (play it against each
+bot alone, and the book quoting alone in the field); an LBR against the
+field-trained bot with the rule bots in the other seats (the bots are not
+distributions, so the likelihood needs their random draws or a model); and a
+cheaper sampler for long games, outcome sampling or a lower tau in average
+strategy sampling, so twelve event rounds train in minutes.
