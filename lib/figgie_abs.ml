@@ -10,6 +10,8 @@ let argmax a =
   Array.iteri (fun i x -> if x > a.(!j) then j := i) a;
   !j
 
+let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+let max_rounds = String.length digits - 2
 let price f v = max 1 (int_of_float (Float.round (f *. v)))
 
 type values = { g : int; conf : int; bv : float; sv : float array }
@@ -87,7 +89,7 @@ let spot ~dealt ~seen ~hand ~others ~bids ~offers ~me ~phase =
   in
   {
     key =
-      Printf.sprintf "%d%d%d%d%d%d" phase conf (min held 5) bid offer
+      Printf.sprintf "%c%d%d%d%d%d" digits.[phase] conf (min held 5) bid offer
         (if Option.is_some !junk then 1 else 0);
     labels = Array.of_list (List.map fst moves);
     moves = Array.of_list (List.map snd moves);
@@ -133,7 +135,9 @@ struct
   let () =
     if C.players < 4 || C.players > 5 then
       invalid_arg "Figgie_abs: 4 or 5 players";
-    if C.rounds < 1 then invalid_arg "Figgie_abs: rounds must be positive"
+    if C.rounds < 1 then invalid_arg "Figgie_abs: rounds must be positive";
+    if C.rounds > max_rounds then
+      invalid_arg (Printf.sprintf "Figgie_abs: at most %d rounds" max_rounds)
 
   let name =
     Printf.sprintf "figgie-%dp-%d%s%s" C.players C.rounds
