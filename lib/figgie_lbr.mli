@@ -20,6 +20,14 @@ type observation = {
   move : Figgie.action;
 }
 
+type stats = {
+  mutable decisions : int;
+  mutable passes : int;
+  mutable quotes : int;
+  mutable takes : int;
+  mutable blind : int;
+}
+
 val candidates :
   int array -> Figgie.t -> int -> close:bool -> Figgie.action array
 
@@ -39,3 +47,24 @@ val likelihood :
   Figgie.trade list ->
   observation list ->
   (float * int array array) option
+
+val play :
+  ?stats:stats ->
+  config ->
+  Figgie_abs.rules ->
+  Lazy_mccfr.policy ->
+  Rng.t ->
+  float
+
+val selfplay : Figgie_abs.rules -> Lazy_mccfr.policy -> Rng.t -> float
+
+type result = { lbr : float array; base : float array; stats : stats }
+
+val evaluate :
+  ?domains:int ->
+  config ->
+  Figgie_abs.rules ->
+  Lazy_mccfr.policy ->
+  games:int ->
+  seed:int ->
+  result
