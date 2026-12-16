@@ -96,8 +96,37 @@ let mean_stderr xs =
 
 let uniform _ n = Array.make n (1. /. float_of_int n)
 
+let local_best_response rules cfg games seed profiles =
+  Format.printf
+    "@.local best response at seat 0 (%d samples of %d proposals, %s \
+     continuation), %d games@."
+    cfg.Figgie_lbr.samples cfg.proposals
+    (match cfg.continuation with Passive -> "passive" | Profile -> "profile")
+    games;
+  Format.printf "%-10s %16s %16s %16s %6s %6s %6s %8s@." "profile" "itself"
+    "lbr" "gain" "pass" "quote" "take" "seconds";
+  List.iter
+    (fun (name, policy) ->
+      let start = Unix.gettimeofday () in
+      let r = Figgie_lbr.evaluate cfg rules policy ~games ~seed in
+      let m0, s0 = mean_stderr r.base
+      and m1, s1 = mean_stderr r.lbr
+      and g, sg = mean_stderr (Array.map2 ( -. ) r.lbr r.base) in
+      let st = r.stats in
+      let pct n = 100. *. float_of_int n /. float_of_int (max 1 st.decisions) in
+      Format.printf
+        "%-10s %+9.2f +- %4.2f %+9.2f +- %4.2f %+9.2f +- %4.2f %5.1f%% %5.1f%% \
+         %5.1f%% %8.1f@."
+        name m0 s0 m1 s1 g sg (pct st.passes) (pct st.quotes) (pct st.takes)
+        (Unix.gettimeofday () -. start);
+      if st.blind > 0 then
+        Format.printf
+          "  %d of %d decisions had no proposal the profile could explain@."
+          st.blind st.decisions)
+    profiles
+
 let solve_figgie players pace rounds abstraction field sampling iterations br
-    playouts games ticks seed top =
+    playouts games ticks seed top lbr samples proposals continuation =
   if players < 4 || players > 5 then Error (`Msg "figgie takes 4 or 5 players")
   else if rounds < 1 then Error (`Msg "rounds must be positive")
   else
@@ -163,7 +192,12 @@ let solve_figgie players pace rounds abstraction field sampling iterations br
           Format.printf
             "%-10s %+9.2f +- %4.2f %+9.2f +- %4.2f %+9.2f +- %4.2f@." name m0 s0
             m1 s1 g sg)
-        [ ("uniform", uniform); ("mccfr", blueprint) ]
+        [ ("uniform", uniform); ("mccfr", blueprint) ];
+      if lbr > 0 then
+        local_best_response rules
+          { Figgie_lbr.default with samples; proposals; continuation }
+          lbr seed
+          [ ("uniform", uniform); ("mccfr", blueprint) ]
     end;
     Format.printf "@.one seat in a field of %s, %d games of %d ticks@."
       (String.concat ", "
@@ -191,7 +225,10 @@ let solve_figgie players pace rounds abstraction field sampling iterations br
       |> List.filteri (fun i _ -> i < top)
     in
     Format.printf
-      "@.most visited infosets (round, confidence, held, bid, offer, junk)@.";
+      "@.most visited infosets (round, confidence, held, bid, offer, \
+       junk%s%s)@."
+      (if abstraction.band > 0. then ", band" else "")
+      (if abstraction.scoop then ", scoop" else "");
     List.iter
       (fun (_, key, (e : Strategy.entry)) ->
         Format.printf "%s  %s@." key
@@ -375,6 +412,29 @@ let solve_cmd =
         $ opt_int [ "games" ] 2000 "Games per tournament."
         $ opt_int [ "ticks" ] 3 "Ticks per tournament game."
         $ opt_int [ "seed" ] 1 "Seed."
-        $ opt_int [ "top" ] 12 "Infosets to print."))
+        $ opt_int [ "top" ] 12 "Infosets to print."
+        $ opt_int [ "lbr" ] 0
+            "Games for a local best response (Lisy and Bowling 2017) with the \
+             engine's full action set against each self-play profile; 0 skips \
+             it."
+        $ opt_int [ "samples" ] Figgie_lbr.default.samples
+            "Worlds per local best response decision."
+        $ opt_int [ "proposals" ] Figgie_lbr.default.proposals
+            "Proposed deals per decision, resampled by how likely the profile \
+             makes the other seats' moves."
+        $ Arg.(
+            value
+            & opt
+                (enum
+                   [
+                     ("passive", Figgie_lbr.Passive);
+                     ("profile", Figgie_lbr.Profile);
+                   ])
+                Figgie_lbr.Passive
+            & info [ "continuation" ]
+                ~doc:
+                  "What the local best response assumes it does after the \
+                   current decision: $(b,passive) passes to the end, \
+                   $(b,profile) plays the profile.")))
 
 let cmds = [ figgie_cmd; hand_cmd; edge_cmd; solve_cmd ]
