@@ -663,7 +663,7 @@ What was built:
 - `Equity`: hand strength of every combo against a uniform random hand on a
   river in O(n log n) with card removal, and E[HS^2] on a turn.
 - CLI: `subgame --single --no-iso`, a memory column in the header, and
-  `cfr-solver buckets` for the sweep in `docs/buckets.svg`.
+  `cfr-solver buckets` for the sweep in `docs/img/buckets.svg`.
 - Bench rows for float32, folding and pruning.
 
 Design notes:
@@ -876,7 +876,7 @@ Checks:
 
 Next: subgame re-solving from public belief states on the river with the
 turn solve's ranges, then EMD turn buckets from histograms of river hand
-strength against the E[HS^2] curve in docs/buckets.svg. Pruning per hand
+strength against the E[HS^2] curve in docs/img/buckets.svg. Pruning per hand
 instead of per subtree would need a different walk and isn't worth it at
 these sizes.
 
@@ -900,7 +900,7 @@ What was built:
   made contiguous after. `Subgame.create ?feature` picks the turn feature;
   rivers stay on hand strength.
 - `cfr-solver buckets --features ehs2,hist50,emd,pot8 --turn-only` and the two
-  charts `docs/turn-buckets.svg` (rainbow) and `docs/turn-buckets-twotone.svg`.
+  charts `docs/img/turn-buckets.svg` (rainbow) and `docs/img/turn-buckets-twotone.svg`.
 - River re-solving in `Subgame`: `roots` lists every river root of an
   unfolded turn tree with the pot and both players' reach under a profile;
   `restrict` copies a turn profile onto a river tree and `graft` writes a
@@ -1005,7 +1005,7 @@ Checks:
 - 191 tests, about 42 s.
 - Leduc k-medians labels identical before and after the Cluster refactor
   (Hist 5 and Hist 10 at 2, 3, 5 and 8 buckets on a 13x2 deck), and the
-  README bucket sweep reproduces docs/buckets.csv exactly with the new
+  README bucket sweep reproduces docs/data/buckets.csv exactly with the new
   E[HS^2].
 - EMD on sorted samples against brute force over all assignments; against
   binned EMD on grid samples; quantile k-medians fixed point and ordering.
@@ -1298,8 +1298,8 @@ Checks:
   dead page). The payoffs -(1 + 2 beta)/48, -1/48 and (1 + beta)/24 come from
   the summary on Wikipedia; they sum to zero, and the solver reproduces the
   constant -1/48 to six digits.
-- Charts rendered and looked at: docs/kuhn3.svg, docs/leduc3.svg,
-  docs/leduc3-6.svg.
+- Charts rendered and looked at: docs/img/kuhn3.svg, docs/img/leduc3.svg,
+  docs/img/leduc3-6.svg.
 
 Next: external-sampling MCCFR for n players, then a closer look at which
 equilibrium each algorithm picks in three-player Leduc, then the gift-scaling
@@ -1394,8 +1394,8 @@ Checks:
   response against the old one on random profiles (kuhn3, kuhn4, Leduc,
   leduc3-6). Distance and mix properties, including the mix's values being
   the mean.
-- Charts rendered and looked at: docs/es-kuhn3.svg, docs/es-leduc3.svg,
-  docs/es-leduc3-6.svg, docs/es-leduc4.svg.
+- Charts rendered and looked at: docs/img/es-kuhn3.svg, docs/img/es-leduc3.svg,
+  docs/img/es-leduc3-6.svg, docs/img/es-leduc4.svg.
 - CI caught a race: the best response first kept its tree in a `lazy`, and
   the `abstract` command evaluates exploitability from two domains at once.
   Forcing a lazy value from two domains raises `CamlinternalLazy.Undefined`
@@ -1504,9 +1504,9 @@ Checks:
   child values from the dilated softmax fails five, turning off optimism
   two.
 - Every commit was built and tested on its own in a scratch worktree.
-- Charts rendered and looked at: docs/leduc-modern.svg, docs/leduc-last.svg,
-  docs/landscape-kuhn.svg, docs/landscape-leduc.svg,
-  docs/landscape-liars.svg. The first heatmap shaded every panel on one
+- Charts rendered and looked at: docs/img/leduc-modern.svg, docs/img/leduc-last.svg,
+  docs/img/landscape-kuhn.svg, docs/img/landscape-leduc.svg,
+  docs/img/landscape-liars.svg. The first heatmap shaded every panel on one
   scale, and Kuhn's 13 decades washed out the DCFR panels, so the shading is
   per panel and the numbers stay in the cells.
 - zarith did not install (its conf-pkg-config dependency fails to build on
@@ -1589,7 +1589,7 @@ Results (all values checked against the published tables in the tests):
   exact arithmetic, so the exact solve starts cold: 2538 + 909 pivots, 52 s.
 - On every other game the float basis was already exactly optimal: the exact
   simplex made no pivots beyond installing it.
-- True gap on Kuhn (docs/exact-kuhn.svg): float and exact best responses agree
+- True gap on Kuhn (docs/img/exact-kuhn.svg): float and exact best responses agree
   to three digits down to about 1e-13. PDCFR+ at 10,000 iterations is 2.36e-16
   by the float best response and 1.88e-16 exactly. From 5,000 to a million
   iterations PDCFR+ wanders between 5.3e-17 and 7.5e-16 exactly, and PCFR+
@@ -1621,7 +1621,7 @@ Checks:
   guard a rare float failure, and the final answer is certified by the exact
   NashConv anyway.
 - Every commit was built and its new tests run on its own.
-- Chart rendered and looked at: docs/exact-kuhn.svg.
+- Chart rendered and looked at: docs/img/exact-kuhn.svg.
 
 Next: team play in three-player Kuhn and the lazily expanded n-player tree.
 The exact solver opens two follow-ups: a sparse LU in place of the dense
@@ -1714,8 +1714,8 @@ Checks:
 - Mutants: second price without the reserve floor (caught), split ties
   dividing by k instead of k + 1 (caught), the sell price on the wrong side of
   mid (caught), the maker's sign flipped (caught).
-- Charts rendered and looked at: docs/auction-bids.svg,
-  docs/auction-reserve.svg, docs/market-width.svg.
+- Charts rendered and looked at: docs/img/auction-bids.svg,
+  docs/img/auction-reserve.svg, docs/img/market-width.svg.
 
 Next: a sparse LU for the exact LP (the market game and Leduc are both
 limited by the dense tableau), then team play in three-player Kuhn and
@@ -1736,7 +1736,7 @@ Built:
 - `lib/figgie_bots.ml`: passive, zero-intelligence noise (random limit
   price), fundamentalist, card-counting counter, bottom-feeder, and a
   tournament that shuffles seats and reports mean profit and standard error.
-- `figgie`, `figgie-hand` and `figgie-edge` commands, docs/figgie-edge.svg.
+- `figgie`, `figgie-hand` and `figgie-edge` commands, docs/img/figgie-edge.svg.
 
 Design notes:
 
@@ -1939,7 +1939,7 @@ Results:
 
 - Leduc, opponent half equilibrium and half "always raise", model from 1000
   probe hands (120 of 144 opponent sets seen), 2000 CFR+ iterations per point
-  (docs/exploit-leduc.svg). With the true strategy, RNR at p = 0.9 gains 1.200
+  (docs/img/exploit-leduc.svg). With the true strategy, RNR at p = 0.9 gains 1.200
   of the 1.214 a best response gains at worst-case loss 0.546 instead of 1.414.
   With the model, RNR peaks at p = 0.5 (0.849 for 0.280) and decays to 0.607
   gain and 2.849 loss at p = 1. DBR with 0-10 linear: 1.076 for 0.652 at
@@ -2722,8 +2722,8 @@ Built:
 - `Efce_lp`: von Stengel and Forges' correlation-plan LP for two players
   without chance, maximizing welfare or one player's payoff.
 - `Sheriff` (OpenSpiel rules) and `Bimatrix` (chicken, Shapley).
-- `efce` and `efce-welfare` commands, `docs/efce-kuhn3.svg` and
-  `docs/efce-sheriff.svg`.
+- `efce` and `efce-welfare` commands, `docs/img/efce-kuhn3.svg` and
+  `docs/img/efce-sheriff.svg`.
 
 Design notes:
 
@@ -2804,8 +2804,8 @@ Built:
 - `Efce.create ?rng` samples the same way (the ICFR setting of Celli et al.
   2020), still weighting its own triggers by its expected plan.
 - `cce` command: five runs (cfr, cfr-s, average, trigger, trigger-s), all
-  three gaps, `leduc3` added to the game list. `docs/cce-shapley.svg` and
-  `docs/cce-sheriff.svg`.
+  three gaps, `leduc3` added to the game list. `docs/img/cce-shapley.svg` and
+  `docs/img/cce-sheriff.svg`.
 
 Design notes:
 
@@ -2888,7 +2888,7 @@ Built:
   obey, P to each obeying player when someone deviated. Tracks welfare,
   off-direct mass and payment per round, current and averaged.
 - `steer` command with a welfare-gap chart and a payment chart
-  (`docs/steer-welfare.svg`, `docs/steer-payments.svg`).
+  (`docs/img/steer-welfare.svg`, `docs/img/steer-payments.svg`).
 
 Design notes:
 
@@ -3311,7 +3311,7 @@ Built:
   the direct one. `bounds` evaluates both averages exactly; `decide` runs a
   threshold until a certificate settles it; `bisect` is their Algorithm 1.
 - `cfr-solver optimal` with `--concept`, `--lp`, `--penalty` and a
-  saddle-gap chart (`docs/optimal-gap.svg`).
+  saddle-gap chart (`docs/img/optimal-gap.svg`).
 
 Design notes:
 
@@ -4626,3 +4626,9 @@ field-trained bot with the rule bots in the other seats (the bots are not
 distributions, so the likelihood needs their random draws or a model); and a
 cheaper sampler for long games, outcome sampling or a lower tau in average
 strategy sampling, so twelve event rounds train in minutes.
+
+## 2026-12-23: a front page and an index
+
+The README had grown to 5,722 lines, so it is now a front page and the write-ups moved,
+unchanged, to 22 pages in `docs/` with an index. Figures moved to `docs/img/` and the raw
+curves to `docs/data/`.
